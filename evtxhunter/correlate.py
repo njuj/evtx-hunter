@@ -3,16 +3,20 @@
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections import Counter, defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import timedelta
 
 from .evtx import Event
-from .findings import Finding
+from .findings import MAX_EVIDENCE, Finding
 
 PRIVILEGED_GROUP_SUFFIXES = ("-544", "-548", "-549", "-551", "-512", "-518", "-519")
 NOT_AN_ADDRESS = {"", "-", "::1", "127.0.0.1"}
 WANTED = {4624, 4625, 4720, 4728, 4732, 4756, 4769}
+# the only fields the correlations read: a kept logon takes 535 bytes instead of 1,183
+FIELDS = ("TargetUserName", "IpAddress", "LogonType", "ServiceName", "TicketEncryptionType", "Status", "TargetSid",
+          "MemberSid", "SubjectUserName")
 
 
 @dataclass
@@ -33,6 +37,10 @@ def _duration(delta: timedelta) -> str:
     if s < 3600:
         return f"{s // 60}m {s % 60:02d}s"
     return f"{s // 3600}h {(s % 3600) // 60:02d}m"
+
+
+def _ids(items: list) -> list:
+    return [e.record_id for e, _ in items[:MAX_EVIDENCE]]
 
 
 def bursts(times: list, window: timedelta, threshold: int) -> list[tuple[int, int]]:
@@ -57,11 +65,15 @@ class Correlator:
 
     def feed(self, event: Event, source: str) -> None:
         if event.event_id in WANTED and event.time and event.channel.lower() == "security":
-            self.events[event.event_id].append((event, source))
+            slim = replace(event, data={k: event.data[k] for k in FIELDS if k in event.data})
+            self.events[event.event_id].append((slim, source))
 
     def run(self) -> list[Finding]:
         for items in self.events.values():
             items.sort(key=lambda pair: pair[0].time)
+        self._logons: dict[tuple, list] = defaultdict(list)     # (user, computer) -> logons in time order
+        for e, src in self.events[4624]:
+            self._logons[(e.get("TargetUserName").lower(), e.computer)].append((e, src))
         return self._brute_force() + self._spraying() + self._kerberoasting() + self._new_admin()
 
     # ── brute force (+ did it work?) ──
@@ -81,7 +93,7 @@ class Correlator:
                            f"{_duration(last.time - first.time)} (logon type {types or '?'})")
                 findings.append(Finding(first.time, "high", "Brute-force logon attempts", "brute-force",
                                         ("T1110.001",), computer, summary, items[i][1], first.record_id, 4625,
-                                        count=j - i + 1, last_time=last.time))
+                                        count=j - i + 1, last_time=last.time, record_ids=_ids(items[i:j + 1])))
                 success = self._success_after(user, ip, computer, first.time, last.time + s.brute_window)
                 if success:
                     e, src = success
@@ -92,11 +104,13 @@ class Correlator:
         return findings
 
     def _success_after(self, user, ip, computer, start, end):
-        for e, src in self.events[4624]:
-            if e.time < start or e.time > end or e.computer != computer:
-                continue
-            if e.get("TargetUserName").lower() != user:
-                continue
+        """The first logon for this user on this computer in [start, end] (from ip, if it is an address)."""
+        logons = self._logons.get((user, computer), [])
+        i = bisect_left(logons, start, key=lambda pair: pair[0].time)
+        for j in range(i, len(logons)):                          # an index, not a slice: no copy per burst
+            e, src = logons[j]
+            if e.time > end:
+                break
             if ip in NOT_AN_ADDRESS or e.get("IpAddress") == ip:
                 return e, src
         return None
@@ -129,7 +143,7 @@ class Correlator:
                     first.time, "high", "Password spraying", "password-spray", ("T1110.003",), computer,
                     f"{ip} tried {n} different accounts ({j - i + 1} failures) in "
                     f"{_duration(last.time - first.time)}", items[i][1], first.record_id, 4625,
-                    count=j - i + 1, last_time=last.time))
+                    count=j - i + 1, last_time=last.time, record_ids=_ids(items[i:j + 1])))
         return findings
 
     # ── many RC4 service tickets for one requester ──
@@ -164,7 +178,7 @@ class Correlator:
                     ("T1558.003",), computer,
                     f"'{requester}' requested RC4 tickets for {n} services: {', '.join(names[:6])}"
                     + (" ..." if n > 6 else ""), items[i][1], first.record_id, 4769,
-                    count=j - i + 1, last_time=items[j][0].time))
+                    count=j - i + 1, last_time=items[j][0].time, record_ids=_ids(items[i:j + 1])))
         return findings
 
     # ── created, then promoted ──
@@ -187,5 +201,5 @@ class Correlator:
                     ("T1136.001", "T1098"), added.computer,
                     f"'{created.get('TargetUserName')}' created by '{created.get('SubjectUserName')}', then added to "
                     f"'{added.get('TargetUserName')}' {_duration(added.time - created.time)} later",
-                    added_src, added.record_id, added.event_id))
+                    added_src, added.record_id, added.event_id, record_ids=[created.record_id, added.record_id]))
         return findings

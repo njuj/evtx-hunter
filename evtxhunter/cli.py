@@ -6,6 +6,7 @@ import argparse
 import csv
 import json
 import os
+import re
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -22,6 +23,18 @@ UNICODE = {"critical": "✖", "high": "✖", "medium": "⚠", "low": "•", "inf
            "arrow": "→", "ok": "✔"}
 ASCII = {"critical": "X", "high": "x", "medium": "!", "low": "-", "info": ".", "sep": "|", "fix": "`-",
          "arrow": "->", "ok": "+"}
+# Event fields come from whoever wrote the event: escape sequences, bidi overrides and newlines in them
+# could retitle or clear the terminal, reverse a file name or forge a finding line, so they print as \x1b.
+_UNSAFE = re.compile("[\x00-\x1f\x7f-\x9f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]")
+_FORMULA = ("=", "+", "-", "@", "\t", "\r")                     # a CSV cell starting with these is a formula
+
+
+def _escape(text: str) -> str:
+    return _UNSAFE.sub(lambda m: f"\\x{ord(m[0]):02x}" if ord(m[0]) < 0x100 else f"\\u{ord(m[0]):04x}", text)
+
+
+def _cell(value):
+    return "'" + value if isinstance(value, str) and value.startswith(_FORMULA) else value
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -70,7 +83,8 @@ def collect(paths: list[Path], recursive: bool) -> list[Path]:
         # resolve "..\.." away: on Windows an unresolved relative path can blow past MAX_PATH (260)
         p = p.resolve()
         if p.is_dir():
-            files += sorted(p.rglob("*.evtx") if recursive else p.glob("*.evtx"))
+            # regular files only: a FIFO or device named *.evtx would block the run on open()
+            files += sorted(f for f in (p.rglob("*.evtx") if recursive else p.glob("*.evtx")) if f.is_file())
         elif p.is_file():
             files.append(p)
         else:
@@ -106,10 +120,10 @@ def render(findings, stats: list[LogStats], elapsed: float, color: bool, g: dict
     lines = [paint(f" evtx-hunter v{__version__}", "1;36") +
              paint(f"{sep}{len(stats)} log(s){sep}{total:,} events{sep}{span}{sep}{elapsed:.1f}s", "2"), "",
              paint(" LOGS", "1")]
-    width = max((len(Path(s.path).name) for s in stats), default=10)
+    width = max((len(_escape(Path(s.path).name)) for s in stats), default=10)
     for s in stats:
         if s.error:
-            state = paint(f"unreadable: {s.error}", "31")
+            state = paint(f"unreadable: {_escape(s.error)}", "31")
         elif s.intact:
             state = paint(f"{g['ok']} intact", "32")
         else:
@@ -122,9 +136,11 @@ def render(findings, stats: list[LogStats], elapsed: float, color: bool, g: dict
                 problems.append("checksum mismatch")
             if s.errors:
                 problems.append(_plural(s.errors, "unreadable record"))
+            if s.incomplete:
+                problems.append("not fully analysed (work limit)")
             state = paint(f"{g['high']} {', '.join(problems)}", "31")
         dirty = paint("  (dirty: copied while in use)", "2") if s.dirty else ""
-        lines.append(f"   {Path(s.path).name:<{width}}  {s.events:>8,} events  {state}{dirty}")
+        lines.append(f"   {_escape(Path(s.path).name):<{width}}  {s.events:>8,} events  {state}{dirty}")
     lines.append("")
 
     if not findings:
@@ -132,16 +148,16 @@ def render(findings, stats: list[LogStats], elapsed: float, color: bool, g: dict
         return "\n".join(lines)
 
     lines.append(paint(" FINDINGS  (UTC timeline)", "1"))
-    title_w = min(58, max(len(f.title) for f in findings))
+    title_w = min(58, max(len(_escape(f.title)) for f in findings))
     for f in findings:
         color_code = COLORS[f.level]
         badge = paint(f"{g[f.level]} {f.level.upper():<8}", color_code)
         repeat = paint(f" ×{f.count}", "1") if f.count > 1 else ""
         mitre = paint(" ".join(f.mitre), "35")
-        where = paint(f.computer or f.source, "2")
+        where = paint(_escape(f.computer or f.source), "2")
         recovered = paint("  [recovered: hidden from Windows]", "1;35") if f.source.endswith("(recovered)") else ""
-        lines.append(f"  {_when(f.time)}  {badge} {f.title:<{title_w}}{repeat}  {mitre}  {where}{recovered}")
-        detail = f.summary
+        lines.append(f"  {_when(f.time)}  {badge} {_escape(f.title):<{title_w}}{repeat}  {mitre}  {where}{recovered}")
+        detail = _escape(f.summary)
         if f.count > 1 and f.last_time and f.time and f.last_time != f.time:
             detail += f"  (until {_when(f.last_time)})"
         if detail:
@@ -159,7 +175,7 @@ def _finding_dict(f) -> dict:
     return {"time": f.time.isoformat() if f.time else None, "level": f.level, "title": f.title,
             "rule_id": f.rule_id, "mitre": list(f.mitre), "computer": f.computer, "summary": f.summary,
             "source": f.source, "record_id": f.record_id, "event_id": f.event_id, "count": f.count,
-            "last_time": f.last_time.isoformat() if f.last_time else None}
+            "last_time": f.last_time.isoformat() if f.last_time else None, "record_ids": f.record_ids}
 
 
 def _stats_dict(s: LogStats) -> dict:
@@ -167,7 +183,7 @@ def _stats_dict(s: LogStats) -> dict:
             "dirty": s.dirty, "first": s.first.isoformat() if s.first else None,
             "last": s.last.isoformat() if s.last else None, "bad_checksums": s.bad_checksums,
             "missing_record_ranges": s.missing, "recovered_record_ids": s.recovered, "intact": s.intact,
-            "error": s.error}
+            "error": s.error, "incomplete": s.incomplete}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -207,9 +223,10 @@ def main(argv: list[str] | None = None) -> int:
             for f in findings:
                 row = _finding_dict(f)
                 row["mitre"] = " ".join(row["mitre"])
-                writer.writerow(row)
+                row["record_ids"] = " ".join(map(str, row["record_ids"]))
+                writer.writerow({k: _cell(v) for k, v in row.items()})
     if args.json:
-        print(json.dumps({"version": __version__, "logs": [_stats_dict(s) for s in stats],
+        print(json.dumps({"version": __version__, "schema_version": 2, "logs": [_stats_dict(s) for s in stats],
                           "findings": [_finding_dict(f) for f in findings]}, indent=2))
     else:
         if hasattr(sys.stdout, "reconfigure"):

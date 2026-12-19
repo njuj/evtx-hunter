@@ -241,18 +241,45 @@ def _list(lines, i, ind):
 
 # ── values and modifiers ────────────────────────────────────────────────────
 
-def _glob(value: str) -> str:
-    """Sigma wildcards (* ?, backslash-escaped when literal) to a regex body."""
-    out, i = [], 0
+def _glob_pieces(value: str) -> list[str]:
+    """Sigma wildcards (* ?, backslash-escaped when literal) to regex bodies, one per run between stars."""
+    pieces, out, i = [], [], 0
     while i < len(value):
         ch = value[i]
         if ch == "\\" and i + 1 < len(value) and value[i + 1] in "*?\\":
             out.append(re.escape(value[i + 1]))
             i += 2
             continue
-        out.append(".*" if ch == "*" else "." if ch == "?" else re.escape(ch))
+        if ch == "*":
+            pieces.append("".join(out))
+            out = []
+        else:
+            out.append("." if ch == "?" else re.escape(ch))
         i += 1
-    return "".join(out)
+    return pieces + ["".join(out)]
+
+
+class _Pieces:
+    """A wildcard value with a star inside, matched piece by piece from left to right.
+
+    As one regex, `*a*b*` on 32,000 characters backtracks for minutes. Every piece has a fixed length
+    (literals, ?, windash classes), so taking each piece at its leftmost place after the previous one is
+    exactly what the regex would find, in linear time."""
+
+    def __init__(self, pieces: list[str], start: bool, end: bool, flags: int):
+        self.start, self.end = start and pieces[0] != "", end and pieces[-1] != ""
+        last = len(pieces) - 1
+        self.rx = [re.compile(f"(?:{p})$" if i == last and self.end else p, flags)
+                   for i, p in enumerate(pieces) if p]
+
+    def search(self, text: str):
+        pos = 0
+        for i, rx in enumerate(self.rx):
+            m = rx.match(text, pos) if i == 0 and self.start else rx.search(text, pos)
+            if m is None:
+                return None
+            pos = m.end()
+        return True
 
 
 def _b64_offsets(data: bytes) -> list[str]:
@@ -323,10 +350,16 @@ def _compile_values(mods: list[str], values: list) -> Callable[[str | None, Call
             body = "|".join(re.escape(x) for x in variants)
             literal = True
         else:
-            body = _glob(text)
+            pieces = _glob_pieces(text)
             if "windash" in mods:
-                body = body.replace(r"\-", "-").replace("-", "[-/–—―]")   # every dash: - / – — ―
+                pieces = [x.replace(r"\-", "-").replace("-", "[-/–—―]") for x in pieces]   # every dash: - / – — ―
+            body = ".*".join(pieces)
             literal = False
+            if len(pieces) > 1:
+                start = not ("contains" in mods or "endswith" in mods)
+                end = not ("contains" in mods or "startswith" in mods)
+                pats.append(_Pieces(pieces, start, end, re.S | (0 if "cased" in mods else re.I)))
+                continue
         if "contains" in mods or "base64offset" in mods:
             rx = f"(?:{body})"
         elif "startswith" in mods:
@@ -374,6 +407,8 @@ def _search(spec, where: str) -> Callable[[Callable, Event], bool]:
     raise SigmaError(f"search '{where}' has an unreadable shape")
 
 
+MAX_NESTING = 64                           # parentheses and `not` in one condition; SigmaHQ's deepest is 3
+
 TOKEN = re.compile(r"\s*(\(|\)|\b(?:and|or|not)\b|\d+\s+of\b|all\s+of\b|any\s+of\b|[\w*\-.]+)", re.I)
 
 
@@ -388,7 +423,7 @@ def _condition(text: str, searches: dict) -> Callable[[Callable, Event], bool]:
             raise SigmaError(f"condition not understood near {text[pos:pos + 20]!r}")
         tokens.append(m.group(1))
         pos = m.end()
-    i = 0
+    i, depth = 0, 0
 
     def names(pattern: str) -> list:
         if pattern == "them":
@@ -398,6 +433,16 @@ def _condition(text: str, searches: dict) -> Callable[[Callable, Event], bool]:
             raise SigmaError(f"condition names '{pattern}', which the rule does not define")
         return found
 
+    def nested(parse):
+        nonlocal depth
+        depth += 1
+        if depth > MAX_NESTING:
+            raise SigmaError("condition nested too deeply")
+        try:
+            return parse()
+        finally:
+            depth -= 1
+
     def primary():
         nonlocal i
         if i >= len(tokens):
@@ -406,14 +451,14 @@ def _condition(text: str, searches: dict) -> Callable[[Callable, Event], bool]:
         low = tok.lower()
         if low == "(":
             i += 1
-            inner = expr()
+            inner = nested(expr)
             if i >= len(tokens) or tokens[i] != ")":
                 raise SigmaError("unbalanced parentheses in condition")
             i += 1
             return inner
         if low == "not":
             i += 1
-            inner = primary()
+            inner = nested(primary)
             return lambda get, e: not inner(get, e)
         if re.fullmatch(r"(\d+|all|any)\s+of", low):
             i += 1
@@ -431,23 +476,22 @@ def _condition(text: str, searches: dict) -> Callable[[Callable, Event], bool]:
         i += 1
         return searches[tok]
 
+    # n chained and/or are one flat check: nested closures would recurse n deep at match time
     def conj():
         nonlocal i
-        left = primary()
+        parts = [primary()]
         while i < len(tokens) and tokens[i].lower() == "and":
             i += 1
-            right = primary()
-            left = (lambda a, b: lambda get, e: a(get, e) and b(get, e))(left, right)
-        return left
+            parts.append(primary())
+        return parts[0] if len(parts) == 1 else lambda get, e: all(p(get, e) for p in parts)
 
     def expr():
         nonlocal i
-        left = conj()
+        parts = [conj()]
         while i < len(tokens) and tokens[i].lower() == "or":
             i += 1
-            right = conj()
-            left = (lambda a, b: lambda get, e: a(get, e) or b(get, e))(left, right)
-        return left
+            parts.append(conj())
+        return parts[0] if len(parts) == 1 else lambda get, e: any(p(get, e) for p in parts)
 
     result = expr()
     if i != len(tokens):
@@ -572,6 +616,8 @@ def load(path: Path) -> Loaded:
         try:
             doc = load_yaml(f.read_text(encoding="utf-8-sig"))
             rules.append(SigmaRule(doc, str(f)))
+        except RecursionError:                                    # YAML nested hundreds of levels deep
+            skipped["nested too deeply"] = skipped.get("nested too deeply", 0) + 1
         except (SigmaError, ValueError, TypeError, AttributeError, KeyError) as e:
             reason = re.sub(r"\s*'[^']*'", "", str(e)) if isinstance(e, SigmaError) else f"unreadable ({type(e).__name__})"   # group by kind, not by name
             reason = re.sub(r"\s+", " ", reason).rstrip(" :")

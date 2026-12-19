@@ -45,7 +45,7 @@ def reference_events(path: str) -> dict[int, dict]:
                          check=True)
     raw = out.stdout
     text = raw.decode("utf-16-le" if raw[1:2] == b"\x00" or raw[:2] == b"\xff\xfe" else "utf-8", "replace")
-    text = text.lstrip("﻿")
+    text = text.lstrip("\ufeff")
     root = ET.fromstring(f"<Events>{text}</Events>")
     events = {}
     for ev in root:

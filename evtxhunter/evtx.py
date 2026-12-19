@@ -10,7 +10,9 @@ Layout, briefly:
 
 So the expensive part (the template) is parsed once per chunk and cached; each record only decodes
 its values. Every offset is bounds-checked: a truncated or tampered log raises ParseError for that
-record instead of crashing the run.
+record instead of crashing the run. Work is bounded the same way: nesting depth, and a budget per record
+and per chunk, so a crafted chunk (one template naming a value thousands of times, or thousands of fake
+records each parsing a new template) costs about 0.6 s instead of hours; a normal chunk takes 13 ms.
 """
 
 from __future__ import annotations
@@ -27,6 +29,12 @@ FILE_HEADER_SIZE = 0x1000
 CHUNK_SIZE = 0x10000
 CHUNK_HEADER_SIZE = 0x200
 FILETIME_EPOCH = datetime(1601, 1, 1, tzinfo=timezone.utc)
+# Element and embedded-XML nesting, and work units (one per node, value or attribute, one per 64 characters
+# of text). Measured on SigmaHQ's 474 regression logs, the demo and 50,000 generated records: nesting at most
+# 4, work at most 438 for a record and 6,492 for a chunk.
+MAX_DEPTH = 64
+RECORD_WORK = 1 << 16
+CHUNK_WORK = 1 << 18
 
 # Binary XML tokens (low nibble; 0x40 marks "has attributes" / "more data").
 T_EOF, T_OPEN, T_CLOSE_START, T_CLOSE_EMPTY, T_END, T_VALUE, T_ATTR, T_CDATA = range(8)
@@ -41,6 +49,20 @@ _u64 = struct.Struct("<Q").unpack_from
 
 class ParseError(ValueError):
     pass
+
+
+class Budget:
+    """Work left for one record. Parsing and flattening spend it; running out makes the record unreadable."""
+    __slots__ = ("left", "expanded")
+
+    def __init__(self, left: int = RECORD_WORK):
+        self.left = left
+        self.expanded: set[int] = set()                          # ids of embedded XML values already flattened
+
+    def spend(self, n: int = 1) -> None:
+        self.left -= n
+        if self.left < 0:
+            raise ParseError("record exceeds the work limit (crafted or corrupt)")
 
 
 def filetime(value: int) -> datetime | None:
@@ -118,6 +140,14 @@ class _Chunk:
         self.buf = buf
         self.names: dict[int, str] = {}
         self.templates: dict[int, list] = {}
+        self.depth = 0
+        self.budget = Budget()
+        self.work = CHUNK_WORK                                   # left for the whole chunk
+
+    def _nest(self, delta: int) -> None:
+        self.depth += delta
+        if self.depth > MAX_DEPTH:
+            raise ParseError(f"nesting deeper than {MAX_DEPTH}")
 
     # ── primitives ──
     def need(self, pos: int, n: int) -> None:
@@ -139,6 +169,13 @@ class _Chunk:
     # ── binary XML ──
     def parse_fragment(self, pos: int, end: int) -> tuple[list, list, int]:
         """Parse a fragment (header + template instance or element). Returns (root nodes, values, end pos)."""
+        self._nest(1)
+        try:
+            return self._fragment(pos, end)
+        finally:
+            self._nest(-1)
+
+    def _fragment(self, pos: int, end: int) -> tuple[list, list, int]:
         self.need(pos, 1)
         if self.buf[pos] & 0x0F == T_FRAGMENT:
             pos += 4
@@ -188,6 +225,7 @@ class _Chunk:
         if count > 4096:
             raise ParseError(f"implausible substitution count {count}")
         self.need(pos, 4 * count)
+        self.budget.spend(count + 1)
         specs = [(_u16(self.buf, pos + 4 * i)[0], self.buf[pos + 4 * i + 2]) for i in range(count)]
         pos += 4 * count
         values = []
@@ -253,6 +291,7 @@ class _Chunk:
 
     def _content(self, pos: int, end: int):
         """One content item: element, text, substitution, char/entity reference or CDATA."""
+        self.budget.spend()
         self.need(pos, 1)
         raw = self.buf[pos]
         token = raw & 0x0F
@@ -291,6 +330,13 @@ class _Chunk:
         raise ParseError(f"unexpected token 0x{raw:02x} at 0x{pos:x}")
 
     def _element(self, pos: int, end: int):
+        self._nest(1)
+        try:
+            return self._element_at(pos, end)
+        finally:
+            self._nest(-1)
+
+    def _element_at(self, pos: int, end: int):
         start = pos
         self.need(pos, 11)
         has_attrs = self.buf[pos] & 0x40
@@ -314,6 +360,7 @@ class _Chunk:
             if token != T_ATTR:
                 break
             self.need(pos, 5)
+            self.budget.spend()
             a_off = _u32(self.buf, pos + 1)[0]
             a_name, a_size = self.name(a_off)
             pos += 5
@@ -347,20 +394,34 @@ _SYSTEM_ATTR = {("Provider", "Name"): "provider", ("TimeCreated", "SystemTime"):
                 ("Security", "UserID"): "user_sid", ("Execution", "ProcessID"): "pid"}
 
 
-def _text(parts, values) -> str:
+def _text(parts, values, budget: Budget) -> str:
     out = []
     for p in parts:
+        budget.spend()
         if isinstance(p, tuple):
             v = values[p[1]] if p[1] < len(values) else None
             if isinstance(v, tuple):                             # embedded XML used as text: flatten its text
-                out.append(_inner_text(v[1], v[2]))
+                text = _inner_text(v[1], v[2], budget) if _first_use(v, budget) else ""
             elif isinstance(v, list):
-                out.append(",".join(v))
-            elif v is not None:
-                out.append(v)
+                text = ",".join(v)
+            else:
+                text = v or ""
+        elif isinstance(p, list):                                # an element inside text: its own text
+            text = _text(p[3], values, budget)
         else:
-            out.append(p)
+            text = p
+        budget.spend(len(text) >> 6)                             # bounds the memory one record can expand to
+        out.append(text)
     return "".join(out)
+
+
+def _first_use(xml: tuple, budget: Budget) -> bool:
+    """Embedded XML is expanded once per record: a template naming one BinXML value n times, nested d
+    deep, would otherwise cost n**d. None of the measured logs names one twice."""
+    if id(xml) in budget.expanded:
+        return False
+    budget.expanded.add(id(xml))
+    return True
 
 
 def _array_value(children, values) -> list | None:
@@ -372,33 +433,36 @@ def _array_value(children, values) -> list | None:
     return None
 
 
-def _store(data: dict, key: str, value: str) -> None:
+def _store(data: dict, key: str, value: str, repeats: dict) -> None:
     if key in data:                                              # repeats: Data, Data_2, Data_3, …
-        i = 2
+        i = repeats.get(key, 2)                                  # resume the count: n repeats stay O(n)
         while f"{key}_{i}" in data:
             i += 1
+        repeats[key] = i + 1
         key = f"{key}_{i}"
     data[key] = value
 
 
-def _inner_text(nodes, values) -> str:
-    return "".join(_text(n[3], values) if isinstance(n, list) else _text([n], values) for n in nodes)
+def _inner_text(nodes, values, budget: Budget) -> str:
+    return "".join(_text(n[3], values, budget) if isinstance(n, list) else _text([n], values, budget)
+                   for n in nodes)
 
 
-def _flatten(nodes, values, sysf: dict, data: dict, section: str | None) -> None:
+def _flatten(nodes, values, sysf: dict, data: dict, section: str | None, budget: Budget, repeats: dict) -> None:
     for node in nodes:
+        budget.spend()
         if not isinstance(node, list):
             if isinstance(node, tuple):
                 v = values[node[1]] if node[1] < len(values) else None
-                if isinstance(v, tuple):                         # substitution carrying more XML
-                    _flatten(v[1], v[2], sysf, data, section)
+                if isinstance(v, tuple) and _first_use(v, budget):   # substitution carrying more XML
+                    _flatten(v[1], v[2], sysf, data, section, budget, repeats)
             continue
         _, name, attrs, children = node
         if section is None:
             if name in ("System", "EventData", "UserData"):
-                _flatten(children, values, sysf, data, name)
+                _flatten(children, values, sysf, data, name, budget, repeats)
             elif name == "Event":
-                _flatten(children, values, sysf, data, None)
+                _flatten(children, values, sysf, data, None, budget, repeats)
             else:                                                # e.g. RenderingInfo: ignore
                 pass
             continue
@@ -406,25 +470,26 @@ def _flatten(nodes, values, sysf: dict, data: dict, section: str | None) -> None
             for a_name, a_parts in attrs:
                 key = _SYSTEM_ATTR.get((name, a_name))
                 if key:
-                    sysf[key] = _text(a_parts, values)
+                    sysf[key] = _text(a_parts, values, budget)
             key = _SYSTEM_TEXT.get(name)
             if key:
-                sysf[key] = _text([c for c in children if not isinstance(c, list)], values)
+                sysf[key] = _text([c for c in children if not isinstance(c, list)], values, budget)
             continue
         # EventData / UserData: Data elements keyed by @Name, other leaves keyed by element name
         element_children = [c for c in children if isinstance(c, list)]
         xml_subs = [c for c in children if isinstance(c, tuple) and c[1] < len(values)
                     and isinstance(values[c[1]], tuple)]
         if element_children or xml_subs:
-            _flatten(children, values, sysf, data, section)
+            _flatten(children, values, sysf, data, section, budget, repeats)
             continue
-        key = next((_text(p, values) for a, p in attrs if a == "Name"), None) or name
+        key = next((_text(p, values, budget) for a, p in attrs if a == "Name"), None) or name
         items = _array_value(children, values)
         if items is not None:
+            budget.spend(len(items))
             for item in items:
-                _store(data, key, item)
+                _store(data, key, item, repeats)
         else:
-            _store(data, key, _text(children, values))
+            _store(data, key, _text(children, values, budget), repeats)
 
 
 def _to_int(s: str | None) -> int | None:
@@ -447,10 +512,10 @@ def _parse_time(s: str | None) -> datetime | None:
         return None
 
 
-def build_event(nodes, values, record_id: int, written: datetime | None) -> Event:
+def build_event(nodes, values, record_id: int, written: datetime | None, budget: Budget | None = None) -> Event:
     sysf: dict[str, str] = {}
     data: dict[str, str] = {}
-    _flatten(nodes, values, sysf, data, None)
+    _flatten(nodes, values, sysf, data, None, budget or Budget(), {})
     return Event(
         record_id=_to_int(sysf.get("record_id")) or record_id,
         event_id=_to_int(sysf.get("event_id")),
@@ -477,6 +542,7 @@ class FileInfo:
     dirty: bool = False
     bad_checksums: list[str] = field(default_factory=list)
     recovered: list[int] = field(default_factory=list)  # ids of records found hidden inside other records
+    incomplete: list[str] = field(default_factory=list)  # parts not read because a work limit was reached
 
 
 def _check_chunk(buf: bytes, index: int, info: FileInfo) -> None:
@@ -488,6 +554,8 @@ def _check_chunk(buf: bytes, index: int, info: FileInfo) -> None:
         data_crc = zlib.crc32(buf[CHUNK_HEADER_SIZE:free]) & 0xFFFFFFFF
         if data_crc != _u32(buf, 0x34)[0]:
             info.bad_checksums.append(f"chunk {index} records")
+    else:                                                        # the records checksum cannot be checked at all
+        info.bad_checksums.append(f"chunk {index} free-space offset")
 
 
 def read_events(path: str, info: FileInfo | None = None):
@@ -510,27 +578,54 @@ def read_events(path: str, info: FileInfo | None = None):
                 continue
             info.chunks += 1
             _check_chunk(buf, index, info)
-            yield from _chunk_events(_Chunk(buf), info)
+            chunk = _Chunk(buf)
+            yield from _chunk_events(chunk, info)
+            if chunk.work <= 0:
+                info.incomplete.append(f"chunk {index}: work limit reached, the rest of the chunk was not read")
             index += 1
+
+
+_RECORD_ERRORS = (ParseError, IndexError, struct.error, UnicodeDecodeError)
+
+
+def _parse_record(chunk: _Chunk, pos: int, size: int) -> tuple[Event, int]:
+    """(event, end of its XML) for the record at pos, charged to the chunk's work budget."""
+    allowed = min(RECORD_WORK, chunk.work)
+    budget = chunk.budget = Budget(allowed)
+    try:
+        nodes, values, end = chunk.parse_fragment(pos + 0x18, pos + size - 4)
+        event = build_event(nodes, values, _u64(chunk.buf, pos + 8)[0], filetime(_u64(chunk.buf, pos + 16)[0]),
+                            budget)
+    finally:
+        chunk.work -= allowed - max(budget.left, 0)
+    return event, end
+
+
+def _record_at(buf: bytes, pos: int, stop: int) -> int:
+    """Size of a plausible record starting at pos (magic, sane size, trailing copy of the size), else 0."""
+    if buf[pos:pos + 4] != RECORD_MAGIC or pos + 8 > stop:
+        return 0
+    size = _u32(buf, pos + 4)[0]
+    if size < 0x1C or size % 8 or pos + size > stop or _u32(buf, pos + size - 4)[0] != size:
+        return 0
+    return size
 
 
 def _chunk_events(chunk: _Chunk, info: FileInfo):
     buf = chunk.buf
     free = min(_u32(buf, 0x30)[0], len(buf))
     pos = CHUNK_HEADER_SIZE
-    while pos + 0x1C <= free:
-        if buf[pos:pos + 4] != RECORD_MAGIC:
-            break
+    while pos + 0x1C <= free and chunk.work > 0:
         size = _u32(buf, pos + 4)[0]
-        if size < 0x1C or pos + size > len(buf):
-            info.errors += 1
-            break
-        record_id = _u64(buf, pos + 8)[0]
-        written = filetime(_u64(buf, pos + 16)[0])
+        if buf[pos:pos + 4] != RECORD_MAGIC or size < 0x1C or pos + size > len(buf):
+            if not any(buf[pos:free]):                           # zero fill after the last record: the end
+                break
+            info.errors += 1                                     # damaged header: resume at the next intact record
+            pos = next((k for k in range(pos + 8, free - 0x1B, 8) if _record_at(buf, k, free)), free)
+            continue
         try:
-            nodes, values, end = chunk.parse_fragment(pos + 0x18, pos + size - 4)
-            event = build_event(nodes, values, record_id, written)
-        except (ParseError, IndexError, struct.error, UnicodeDecodeError):
+            event, end = _parse_record(chunk, pos, size)
+        except _RECORD_ERRORS:
             info.errors += 1
         else:
             info.records += 1
@@ -549,7 +644,7 @@ def _hidden_records(chunk: _Chunk, info: FileInfo, start: int, stop: int):
     """
     buf = chunk.buf
     k = start + (-start % 8)                                     # records start on 8-byte boundaries
-    while k + 0x1C <= stop:
+    while k + 0x1C <= stop and chunk.work > 0:
         if buf[k:k + 4] != RECORD_MAGIC:
             k += 8
             continue
@@ -558,9 +653,8 @@ def _hidden_records(chunk: _Chunk, info: FileInfo, start: int, stop: int):
             k += 8
             continue
         try:
-            nodes, values, _ = chunk.parse_fragment(k + 0x18, k + size - 4)
-            event = build_event(nodes, values, _u64(buf, k + 8)[0], filetime(_u64(buf, k + 16)[0]))
-        except (ParseError, IndexError, struct.error, UnicodeDecodeError):
+            event, _ = _parse_record(chunk, k, size)
+        except _RECORD_ERRORS:
             k += 8
             continue
         event.recovered = True
