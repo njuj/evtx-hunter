@@ -621,7 +621,7 @@ def _chunk_events(chunk: _Chunk, info: FileInfo):
             if not any(buf[pos:free]):                           # zero fill after the last record: the end
                 break
             info.errors += 1                                     # damaged header: resume at the next intact record
-            pos = next((k for k in range(pos + 8, free - 0x1B, 8) if _record_at(buf, k, free)), free)
+            pos = next((k for k in range(pos + 8 - pos % 8, free - 0x1B, 8) if _record_at(buf, k, free)), free)
             continue
         try:
             event, end = _parse_record(chunk, pos, size)

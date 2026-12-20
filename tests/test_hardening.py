@@ -281,10 +281,14 @@ class RecordWalk(TempDir):
 
         def bad_size(b):
             struct.pack_into("<I", b, self.records[2] + 4, 0xFFFFFF00)
-        for edit in (bad_magic, bad_size):
+
+        def unaligned_size(b):                                           # the walk lands between two records
+            size = struct.unpack_from("<I", b, self.records[2] + 4)[0]
+            struct.pack_into("<I", b, self.records[2] + 4, size + 4)
+        for edit, lost in ((bad_magic, 3), (bad_size, 3), (unaligned_size, 4)):
             with self.subTest(edit.__name__):
-                rules, st = self.forge(edit)                            # before: 2 events, log "intact"
-                self.assertEqual((st.events, st.errors, st.missing), (9, 1, [(3, 3)]))
+                rules, st = self.forge(edit)                            # before: 2 or 3 events, log "intact"
+                self.assertEqual((st.events, st.errors, st.missing), (9, 1, [(lost, lost)]))
                 self.assertFalse(st.intact)
                 self.assertIn("security-log-cleared", rules)
 

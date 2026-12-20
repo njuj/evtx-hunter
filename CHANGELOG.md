@@ -15,8 +15,9 @@
   start); now 0.4 s.
 - An element inside an embedded XML value used as text raised `TypeError` and ended the run.
 - One damaged record header (wrong magic or size) dropped the rest of its chunk without an error: a
-  10-record log reported 2 events and "intact", and the log-cleared event after the damage was not seen.
-  The damaged header is now counted as unreadable and the walk resumes at the next intact record.
+  10-record log reported 2 or 3 events and "intact", and the log-cleared event after the damage was not
+  seen. The damaged header is now counted as unreadable and the walk resumes at the next intact record,
+  on the 8-byte boundaries records start on, also when a size that is not a multiple of 8 left it between two.
 - A free-space offset out of range skipped the records checksum, so an edited record went unreported.
   It is now a checksum problem (`chunk N free-space offset`).
 - Sigma: YAML nested 1,500 deep and conditions with 3,000 `not` or parentheses crashed the run with
