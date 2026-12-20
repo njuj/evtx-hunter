@@ -1,7 +1,9 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
+
+MAX_EVIDENCE = 100
 
 
 @dataclass
@@ -18,6 +20,11 @@ class Finding:
     event_id: int | None = None
     count: int = 1
     last_time: datetime | None = None
+    record_ids: list = field(default_factory=list)   # the records behind it, up to MAX_EVIDENCE
+
+    def __post_init__(self):
+        if not self.record_ids and self.record_id is not None:
+            self.record_ids = [self.record_id]
 
     def key(self) -> tuple:
         return (self.rule_id, self.computer, self.summary)

@@ -15,7 +15,7 @@
 ```text
 $ evtx-hunter examples/demo
 
- evtx-hunter v0.2.0  ·  3 log(s)  ·  50 events  ·  2026-10-30 → 2026-10-30  ·  0.0s
+ evtx-hunter v0.3.0  ·  3 log(s)  ·  50 events  ·  2026-10-30 → 2026-10-30  ·  0.0s
 
  LOGS
    PowerShell-Operational.evtx         2 events  ✔ intact
@@ -172,6 +172,33 @@ Conditions in `where` are ANDed and the values in a list are ORed. Operators are
 
 Rules for AMSI-bypass and credential-tool strings are written with character classes (`amsi[u]tils`), so the rule file never contains the literal strings antivirus engines quarantine.
 
+## How sure is it
+
+A finding says which rule fired (`rule_id`), the ATT&CK ids, the record it came from and, in JSON and CSV, `record_ids`: every record behind a folded or correlated finding, up to 100. A brute-force finding lists each failed logon, a new-admin finding the account creation and the group change.
+
+The level belongs to the rule; it is not a score. A single-event rule says a field looked like something (a command line naming `certutil -urlcache`), not that it did harm, and keyword rules are only as specific as their words: management agents that launch encoded PowerShell trip the `medium` rule. A correlation says how many events over what span. `critical` marks what is rarely benign, such as hidden records, an LSASS dump, a brute force that succeeded or shadow copies being deleted.
+
+Windows registers its own scheduled tasks as `%windir%\system32\rundll32.exe` on a System32 DLL entry point. Those are reported as *Scheduled task created* (`medium`); a rundll32 task with any other argument (a script, a DLL in a user folder or on a share) stays *suspicious* (`high`).
+
+## Safety and limits
+
+* **Read-only.** Logs are only read, nothing in them is run, and from a folder only regular files are opened (a FIFO or device named `x.evtx` is skipped).
+* **Bounded work per log.** Every count and offset in a log is bounds-checked, and so is the work it can cause:
+
+  | Limit | Value | Highest measured on real logs |
+  |---|---|---|
+  | nesting of elements and embedded XML | 64 | 4 |
+  | work for one record | 65,536 units | 438 |
+  | work for one chunk (64 KiB) | 262,144 units | 6,492 |
+  | substitution values in one record | 4,096 | |
+  | parentheses and `not` in one Sigma condition | 64 | 3 (SigmaHQ) |
+  | record ids kept as evidence per finding | 100 | |
+
+  A unit is one XML node, value or attribute, or 64 characters of text; "measured" means SigmaHQ's 474 regression logs, the demo and 50,000 generated records. A record over its limit is counted as unreadable. A chunk over its limit is cut: the log is shown as *not fully analysed*, listed in JSON `incomplete`, and gets the `medium` finding `analysis-incomplete`. The most expensive chunk built for the tests takes 0.6 s; a normal one takes 13 ms. An embedded XML value is expanded once per record, however often a template names it.
+* **A damaged record header** is counted as unreadable and the walk resumes at the next intact record, so it no longer hides the rest of its chunk. A chunk whose free-space offset is out of range is reported as a checksum problem, because its records checksum cannot be checked.
+* **Terminal safety.** Event fields are written by whoever wrote the event. In the text report, control characters, bidi overrides and line breaks in them are escaped (`\x1b`, `\u202e`, `\x0a`), so a command line cannot retitle or clear the terminal, reverse a file name or add a fake finding line. JSON keeps the raw value (escaped by JSON itself). A CSV cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading `'`, so a spreadsheet does not run it as a formula.
+* **JSON** has `schema_version: 2`. The changes are additive: `incomplete` per log, `record_ids` per finding.
+
 ## Layout
 
 ```
@@ -187,7 +214,7 @@ tests/
 ├── evtxwriter.py      writes real .evtx (templates, hashes, CRCs, eventlogedit-style hiding)
 ├── wevtutil_diff.py   field-by-field comparison with Windows' decoder
 ├── demo_story.py      the fictional intrusion in examples/demo
-└── test_*.py          50 tests
+└── test_*.py          74 tests (test_hardening.py: crafted logs, rules and field values)
 ```
 
 ```bash
@@ -200,6 +227,9 @@ EVTXHUNTER_DIFF=1 python -m unittest discover -s tests -v   # + slow differentia
 - **Hayabusa** and **Chainsaw** (Rust) are faster and ship thousands of Sigma rules; use them in production. evtx-hunter's value is different: a dependency-free parser you can read in an afternoon, proven against Windows field by field, with hidden-record recovery built into the same pass instead of left to a separate carving tool such as EVTXtract.
 - About **6,000 events/second**, single-threaded: fine for a host, slow for a fleet.
 - Sigma aggregations (`count()`, `near`) and the `expand` placeholders are not supported; those rules are skipped and counted. The YAML reader covers what Sigma rules use, not all of YAML.
+- The work limits bound the cost of a crafted log, not the crafting: a log built to hit them takes about 0.6 s per 64 KiB chunk (about 2.6 hours for 1 GB of such chunks), and what is past the limit in each chunk is not analysed. That is reported, never silent.
+- Regexes in your own rules (`re`, Sigma `|re`) run as written. Python's `re` has no timeout, so a pattern with nested or overlapping quantifiers can be slow on a 32,000-character command line. Two built-in regexes were (15.6 s and 2.4 s on one such line) and are rewritten; the PowerShell one still takes 1.3 s on the worst shape found. Sigma wildcards (`*`) are matched piece by piece and are linear.
+- A scheduled task whose rundll32 argument is a bare DLL name (`x.dll,Entry`) counts as Windows' own form. A DLL with that name planted in the task's working folder would be loaded from there and reported only as *Scheduled task created*.
 - Correlations need the right audit policy: 4625 (failed logons), 4769 (Kerberos service tickets) and 4688 with command-line logging are off by default on many systems.
 - Only `.evtx` files. Live channels, `.evt` (XP era) and ETW are out of scope.
 

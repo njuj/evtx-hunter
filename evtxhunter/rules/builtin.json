@@ -184,7 +184,6 @@
             "cmd.exe /c",
             "cmd /c",
             "mshta",
-            "rundll32",
             "regsvr32",
             "certutil",
             "wscript",
@@ -194,6 +193,12 @@
             "http://",
             "https://",
             " -enc"
+          ]
+        ],
+        [
+          "TaskContent|re",
+          [
+            "rundll32(?!(?:\\.exe)?</command>\\s*<arguments>(?:/d\\s+)?(?:(?:%windir%|%systemroot%|c:\\\\windows)\\\\system32\\\\)?[a-z0-9_.-]+\\.dll,\\s*[a-z0-9_]+</arguments>)"
           ]
         ]
       ],
@@ -240,7 +245,16 @@
         "TaskName",
         "SubjectUserName",
         "TaskContent"
-      ]
+      ],
+      "where_not": [
+        [
+          "TaskContent|re",
+          [
+            "(?s)^(?:(?!powershell|cmd\\.exe /c|cmd /c|mshta|regsvr32|certutil|wscript|cscript|\\\\appdata\\\\|\\\\temp\\\\|https?://| -enc|rundll32(?!(?:\\.exe)?</command>\\s*<arguments>(?:/d\\s+)?(?:(?:%windir%|%systemroot%|c:\\\\windows)\\\\system32\\\\)?[a-z0-9_.-]+\\.dll,\\s*[a-z0-9_]+</arguments>)).)*$"
+          ]
+        ]
+      ],
+      "description": "A task that runs a shell, script host or LOLBin, fetches a URL or runs from a user-writable folder. A task whose only such action is Windows' own form, rundll32.exe on a System32 DLL entry point, is reported as 'Scheduled task created' instead."
     },
     {
       "id": "service-installed-security",
@@ -773,7 +787,7 @@
           "CommandLine|re",
           [
             "comsvcs(\\.dll)?[, ]+#?(minidump|24)",
-            "procdump(64)?(\\.exe)?\\s.*\\blsass",
+            "(?m)^(?:(?!procdump(?:64)?(?:\\.exe)?\\s).)*procdump(64)?(\\.exe)?\\s.*\\blsass",
             "-ma\\s+lsass"
           ]
         ]
@@ -1102,7 +1116,7 @@
         [
           "*|re",
           [
-            "hostapplication=\\S*(powershell|pwsh)\\S*.*?\\s[-/](e|ec|enc|enco|encod|encode|encoded|encodedc|encodedcommand)\\s+['\\\"]?[a-z0-9+/]{16,}={0,2}"
+            "hostapplication=\\S*?(powershell|pwsh).*?\\s[-/](e|ec|enc|enco|encod|encode|encoded|encodedc|encodedcommand)\\s+['\\\"]?[a-z0-9+/]{16}"
           ]
         ]
       ],

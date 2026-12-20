@@ -1,0 +1,64 @@
+# Changelog
+
+## 0.3.0
+
+### Security
+- Deep nesting crashed the whole run: elements nested 4,000 deep, or embedded XML values holding each other
+  2,500 deep, raised `RecursionError` and no log after it was read. Nesting is now limited to 64 (real
+  logs measured: 4) and a deeper record is counted as unreadable.
+- Amplification: a template naming one embedded XML value 4,000 times, with that value using the same
+  template, made one 64 KiB chunk take over 15 minutes (it was stopped there). Embedded XML is now
+  expanded once per record, and every record and chunk has a work budget (65,536 and 262,144 units;
+  the most measured on real logs is 438 and 6,492). The costliest crafted chunk built takes 0.6 s; a
+  normal one takes 13 ms. A chunk that hits the budget is cut and reported, never silently dropped.
+- 30,000 repeated `Data` names took over 15 minutes (each repeat searched `Data_2`, `Data_3`… from the
+  start); now 0.4 s.
+- An element inside an embedded XML value used as text raised `TypeError` and ended the run.
+- One damaged record header (wrong magic or size) dropped the rest of its chunk without an error: a
+  10-record log reported 2 or 3 events and "intact", and the log-cleared event after the damage was not
+  seen. The damaged header is now counted as unreadable and the walk resumes at the next intact record,
+  on the 8-byte boundaries records start on, also when a size that is not a multiple of 8 left it between two.
+- A free-space offset out of range skipped the records checksum, so an edited record went unreported.
+  It is now a checksum problem (`chunk N free-space offset`).
+- Sigma: YAML nested 1,500 deep and conditions with 3,000 `not` or parentheses crashed the run with
+  `RecursionError`; they are now skipped and counted. A chain of 3,000 `and` loaded but overflowed the
+  stack on the first event; chains are now flat. Wildcards with a star inside (`*a*b*`) were one regex
+  that backtracked for over 5 minutes on a 32,000-character command line; they are now matched piece by
+  piece in linear time, with the same results (checked against the old regex on 240,000 random cases).
+- Two built-in regexes were slow on crafted field values: `ps-classic-encoded-host` took 15.6 s on one
+  32,000-character event (over a minute on another shape) and `lsass-memory-dump` 2.4 s. Both are
+  rewritten to equivalent forms: 0.004 s and 0.001 s on those lines. The worst shape found for the
+  PowerShell one (3,200 `powershell` in one word) still takes 1.3 s, down from over a minute.
+- Correlation: finding the logon after each brute-force burst scanned every logon, so 2,000 bursts over
+  100,000 logons took 55 s; it is now an indexed lookup (1.2 s). Each kept logon held the whole event
+  (1,183 bytes); it now keeps the nine fields correlations read (535 bytes).
+- Terminal injection: a command line or user name could carry escape sequences (retitle or clear the
+  terminal), a bidi override (reverse a file name) or a newline (a user name in a brute-force summary
+  added a fake finding line). Event fields are escaped in the text report (`\x1b`, `\u202e`, `\x0a`).
+- CSV formula injection: a `Computer` value such as `=HYPERLINK(...)` was written as a formula. Cells
+  starting with `=`, `+`, `-`, `@`, tab or carriage return now get a leading `'`.
+- Only regular files are read from a folder, so a FIFO or device named `*.evtx` is skipped.
+
+### Detection
+- Windows' own scheduled tasks (`%windir%\system32\rundll32.exe` on a System32 DLL entry point) were
+  reported as `high` suspicious tasks; they are now *Scheduled task created* (`medium`). rundll32 tasks
+  with any other argument (a script, a DLL in a user folder or on a share) stay `high`.
+- Every existing detection is unchanged: the demo, SigmaHQ's 474 regression logs (with the built-in
+  rules and with SigmaHQ's Windows rules) and 50,000 generated records give the same findings as 0.2.0.
+  SigmaHQ at `698f091`: 2,382 of 2,427 rules load and 444 of 446 regression logs match exactly, with the
+  same per-rule counts as 0.2.0.
+
+### Known limitations
+- The work limits bound cost, not intent: a log built to hit them takes about 0.6 s per chunk (about
+  2.6 hours for 1 GB) and the rest of each such chunk is not analysed. It is reported as incomplete.
+- Regexes in user rules (`re`, Sigma `|re`) run as written; Python's `re` has no timeout.
+- A rundll32 task with a bare DLL name (`x.dll,Entry`) counts as Windows' own form, so a DLL planted
+  in the task's working folder would be reported only as *Scheduled task created*.
+- The limits were calibrated on SigmaHQ's regression logs, the demo and generated logs, not on a large
+  production Security log.
+
+### Output
+- JSON `schema_version: 2`, additive: `incomplete` per log and `record_ids` per finding (the records
+  behind a folded or correlated finding, up to 100). CSV gains a `record_ids` column.
+- A log cut at a work limit is shown as *not fully analysed*, is no longer `intact`, and gets the
+  `medium` finding `analysis-incomplete`.

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from .correlate import Correlator, Settings
 from .evtx import FileInfo, ParseError, read_events
-from .findings import Finding
+from .findings import MAX_EVIDENCE, Finding
 from .rules import Rule, rank
 
 
@@ -24,11 +24,13 @@ class LogStats:
     bad_checksums: list[str] = field(default_factory=list)
     missing: list[tuple[int, int]] = field(default_factory=list)   # (first missing id, last missing id)
     recovered: list[int] = field(default_factory=list)             # hidden records we brought back
+    incomplete: list[str] = field(default_factory=list)            # parts skipped at a work limit
     error: str | None = None
 
     @property
     def intact(self) -> bool:
-        return not (self.bad_checksums or self.missing or self.recovered or self.errors or self.error)
+        return not (self.bad_checksums or self.missing or self.recovered or self.errors or self.error
+                    or self.incomplete)
 
 
 def missing_ranges(ids: list[int]) -> list[tuple[int, int]]:
@@ -48,6 +50,7 @@ def aggregate(findings: list[Finding]) -> list[Finding]:
             continue
         m = merged[k]
         m.count += f.count
+        m.record_ids += f.record_ids[:MAX_EVIDENCE - len(m.record_ids)]
         times = [t for t in (m.time, m.last_time, f.time, f.last_time) if t]
         if times:
             m.time, m.last_time = min(times), max(times)
@@ -87,6 +90,7 @@ def hunt(paths: list[Path], rules: list[Rule], settings: Settings | None = None,
             st.error = str(e)
         st.events, st.errors, st.chunks = info.records, info.errors, info.chunks
         st.dirty, st.bad_checksums, st.recovered = info.dirty, info.bad_checksums, sorted(info.recovered)
+        st.incomplete = info.incomplete
         st.missing = missing_ranges(ids)
         findings += _integrity_findings(st, path.name, times)
 
@@ -131,4 +135,9 @@ def _integrity_findings(st: LogStats, source: str, times: dict[int, datetime]) -
         out.append(Finding(None, "medium", "Log integrity checksum mismatch", "checksum-mismatch", ("T1070",), "",
                            f"{', '.join(st.bad_checksums[:5])} (edited or corrupted after it was written)",
                            source))
+    if st.incomplete:
+        n = len(st.incomplete)
+        out.append(Finding(None, "medium", "Part of the log was not analysed (work limit reached)", "analysis-incomplete",
+                           (), "", f"{n} chunk{'s' if n != 1 else ''} stopped at the work limit (crafted or corrupt): "
+                           f"{'; '.join(st.incomplete[:3])}" + (" ..." if n > 3 else ""), source))
     return out
