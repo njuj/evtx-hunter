@@ -19,10 +19,8 @@ from .rules import LEVELS, RuleError, load_builtin, load_path, rank
 from . import sigma
 
 COLORS = {"critical": "1;31", "high": "31", "medium": "33", "low": "36", "info": "2"}
-UNICODE = {"critical": "✖", "high": "✖", "medium": "⚠", "low": "•", "info": "·", "sep": "·", "fix": "└",
-           "arrow": "→", "ok": "✔"}
-ASCII = {"critical": "X", "high": "x", "medium": "!", "low": "-", "info": ".", "sep": "|", "fix": "`-",
-         "arrow": "->", "ok": "+"}
+UNICODE = {"sep": "·", "fix": "└", "arrow": "→"}
+ASCII = {"sep": "|", "fix": "`-", "arrow": "->"}
 # Event fields come from whoever wrote the event: escape sequences, bidi overrides and newlines in them
 # could retitle or clear the terminal, reverse a file name or forge a finding line, so they print as \x1b.
 _UNSAFE = re.compile("[\x00-\x1f\x7f-\x9f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]")
@@ -125,7 +123,7 @@ def render(findings, stats: list[LogStats], elapsed: float, color: bool, g: dict
         if s.error:
             state = paint(f"unreadable: {_escape(s.error)}", "31")
         elif s.intact:
-            state = paint(f"{g['ok']} intact", "32")
+            state = paint("intact", "32")
         else:
             problems = []
             if s.recovered:
@@ -138,7 +136,7 @@ def render(findings, stats: list[LogStats], elapsed: float, color: bool, g: dict
                 problems.append(_plural(s.errors, "unreadable record"))
             if s.incomplete:
                 problems.append("not fully analysed (work limit)")
-            state = paint(f"{g['high']} {', '.join(problems)}", "31")
+            state = paint(", ".join(problems), "31")
         dirty = paint("  (dirty: copied while in use)", "2") if s.dirty else ""
         lines.append(f"   {_escape(Path(s.path).name):<{width}}  {s.events:>8,} events  {state}{dirty}")
     lines.append("")
@@ -151,7 +149,7 @@ def render(findings, stats: list[LogStats], elapsed: float, color: bool, g: dict
     title_w = min(58, max(len(_escape(f.title)) for f in findings))
     for f in findings:
         color_code = COLORS[f.level]
-        badge = paint(f"{g[f.level]} {f.level.upper():<8}", color_code)
+        badge = paint(f"{f.level.upper():<8}", color_code)
         repeat = paint(f" ×{f.count}", "1") if f.count > 1 else ""
         mitre = paint(" ".join(f.mitre), "35")
         where = paint(_escape(f.computer or f.source), "2")
@@ -161,7 +159,7 @@ def render(findings, stats: list[LogStats], elapsed: float, color: bool, g: dict
         if f.count > 1 and f.last_time and f.time and f.last_time != f.time:
             detail += f"  (until {_when(f.last_time)})"
         if detail:
-            lines.append(f"  {' ' * 19}  {' ' * 10} " + paint(f"{g['fix']} {detail}", "2"))
+            lines.append(f"  {' ' * 19}  {' ' * 8} " + paint(f"{g['fix']} {detail}", "2"))
     lines.append("")
     counts = [paint(f"{sum(f.level == lv for f in findings)} {lv}", COLORS[lv]) for lv in reversed(LEVELS)
               if any(f.level == lv for f in findings)]

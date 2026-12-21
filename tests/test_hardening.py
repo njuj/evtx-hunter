@@ -36,7 +36,7 @@ T0 = datetime(2026, 1, 1, 12, tzinfo=timezone.utc)
 FRAG = 0x200 + 0x18                           # chunk offset of the first record's Binary XML
 
 
-# ── hand-written Binary XML ────────────────────────────────────────────────────
+# hand-written Binary XML
 
 def _name(text):
     return struct.pack("<IHH", 0, 0, len(text)) + text.encode("utf-16-le") + b"\0\0"

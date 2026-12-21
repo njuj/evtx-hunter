@@ -74,7 +74,7 @@ def filetime(value: int) -> datetime | None:
         return None
 
 
-# ── node shapes ───────────────────────────────────────────────────────────────
+# node shapes
 # Element: ["E", name, [(attr_name, [parts])], [children]]  ·  child text: str or Sub
 # Sub: ("S", index, optional)  ·  parts are str or Sub
 
@@ -97,7 +97,7 @@ class Event:
         return self.data.get(key, default)
 
 
-# ── value rendering (matches how Event Viewer / wevtutil print each type) ────
+# value rendering (matches how Event Viewer / wevtutil print each type)
 
 
 def _guid(b: bytes) -> str:
@@ -149,7 +149,7 @@ class _Chunk:
         if self.depth > MAX_DEPTH:
             raise ParseError(f"nesting deeper than {MAX_DEPTH}")
 
-    # ── primitives ──
+    # primitives
     def need(self, pos: int, n: int) -> None:
         if pos < 0 or pos + n > len(self.buf):
             raise ParseError(f"read past chunk end at 0x{pos:x}")
@@ -166,7 +166,7 @@ class _Chunk:
             self.names[off] = cached
         return cached, size
 
-    # ── binary XML ──
+    # binary XML
     def parse_fragment(self, pos: int, end: int) -> tuple[list, list, int]:
         """Parse a fragment (header + template instance or element). Returns (root nodes, values, end pos)."""
         self._nest(1)
@@ -386,7 +386,7 @@ class _Chunk:
             children.append(child)
 
 
-# ── flattening a template + values into an Event ─────────────────────────────
+# flattening a template + values into an Event
 
 _SYSTEM_TEXT = {"EventID": "event_id", "Level": "level", "EventRecordID": "record_id", "Channel": "channel",
                 "Computer": "computer"}
@@ -530,7 +530,7 @@ def build_event(nodes, values, record_id: int, written: datetime | None, budget:
     )
 
 
-# ── file iteration ────────────────────────────────────────────────────────────
+# file iteration
 
 
 @dataclass

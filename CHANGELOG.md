@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.1
+
+### Output
+- Text output: the status symbols (heavy X, check mark, warning sign, bullet) are gone; the severity word
+  carries the level, and a log is shown as `intact` or with its problems in plain words. JSON and CSV output are
+  unchanged.
+
 ## 0.3.0
 
 ### Security

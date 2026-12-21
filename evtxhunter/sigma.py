@@ -80,7 +80,7 @@ class SigmaError(ValueError):
     """The rule cannot be run faithfully; the reason is shown in the skip summary."""
 
 
-# ── YAML: the subset Sigma rules use ────────────────────────────────────────
+# YAML: the subset Sigma rules use
 
 def _strip_comment(s: str) -> str:
     quote, i = None, 0
@@ -239,7 +239,7 @@ def _list(lines, i, ind):
     return out, i
 
 
-# ── values and modifiers ────────────────────────────────────────────────────
+# values and modifiers
 
 def _glob_pieces(value: str) -> list[str]:
     """Sigma wildcards (* ?, backslash-escaped when literal) to regex bodies, one per run between stars."""
@@ -381,7 +381,7 @@ def _compile_values(mods: list[str], values: list) -> Callable[[str | None, Call
     return match
 
 
-# ── detection and condition ─────────────────────────────────────────────────
+# detection and condition
 
 def _search(spec, where: str) -> Callable[[Callable, Event], bool]:
     """A search identifier: a map (AND of fields), a list of maps (OR), or keywords."""
