@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Memory
+- Rule hits are folded as they are found, and per-record ids and times are kept as 8-byte integers: a 300 MB
+  log went from a 764 MB to a 531 MB peak working set. Output is byte-identical.
+
 ### Output order
 - Logs are read in path order, so a finding folded across logs and the order of findings at the same time no
   longer depend on the order the logs were named in.

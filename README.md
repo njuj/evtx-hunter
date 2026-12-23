@@ -109,6 +109,24 @@ On those same 91,612 real events evtx-hunter reports **10 findings, and every on
 - *"New service installed"* fired 189 times on a normal workstation (drivers, updaters). It is now `info`, and only services with a suspicious command line raise an alert.
 - The encoded-PowerShell rule matched any `-e` inside a script body. It now requires an actual Base64 payload after the flag.
 
+## Performance
+
+Measured on 2026-12-22 on synthetic logs built from `tests/evtxwriter.py` (4688 certutil command lines, 4625 and
+4624 logons, split 4104 script blocks; not kept), Python 3.12 on Windows 11, output captured in memory:
+
+| Log | Before | After |
+| --- | --- | --- |
+| 39 MB, 600 chunks, 100,038 records | 18.3 s, peak working set 127 MB, tracemalloc peak 86 MB | 18.9 s, 93 MB, 64 MB |
+| 300 MB, 4,800 chunks, about 800,000 records | 153 s, peak working set 764 MB | 156 s, 531 MB |
+
+Logs are read one 64 KiB chunk at a time. Before, every rule hit was kept until the end and folded there, and
+each record's id and times were kept as Python objects (over 100 bytes a record); now hits are folded as they are
+found and the per-record ids and times are 8-byte integers. What still grows with the log, by design: the slim
+copies of the Security events the correlator needs (4624, 4625, 4768/4769 and the others it windows over), and
+findings that are all different (here, 200,000 different command lines, 29 MB of JSON). Throughput is about
+2 MB/s; no detection was changed for speed. A test pins the folding: 5,000 repeats of one hit allocate under
+2.5 MB (4.9 MB before).
+
 ## Install
 
 ```bash

@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from array import array
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from .correlate import Correlator, Settings
@@ -52,15 +53,23 @@ def missing_ranges(ids: list[int]) -> list[tuple[int, int]]:
 MISMATCH_SECONDS = 2
 
 
-def time_order(written: list[tuple[int, datetime]]) -> tuple[int, list[tuple[int, int, float]]]:
+def time_order(ids: array, written: array) -> tuple[int, list[tuple[int, int, float]]]:
     """Backward steps in write time, taken in record-id order (a wrapped log's chunks are not in time order).
-    Normal on a real machine: clock corrections at boot and events logged late make hundreds of them."""
-    steps = []
-    ordered = sorted(written)
-    for (a, ta), (b, tb) in zip(ordered, ordered[1:]):
-        if tb < ta:
-            steps.append((a, b, round((ta - tb).total_seconds(), 3)))
-    return len(steps), sorted(steps, key=lambda x: -x[2])[:3]
+    Normal on a real machine: clock corrections at boot and events logged late make hundreds of them.
+    `written` is in microseconds, aligned with `ids`; records without a write time are left out."""
+    order = range(len(ids))
+    if any(ids[i] >= ids[i + 1] for i in order[:-1]):        # read order is id order unless wrapped or repeated
+        order = sorted(order, key=lambda i: (ids[i], written[i]))
+    count, worst, prev = 0, [], None
+    for i in order:
+        if written[i] == NO_TIME:
+            continue
+        if prev is not None and written[i] < written[prev]:
+            count += 1
+            worst.append((ids[prev], ids[i], round((written[prev] - written[i]) / 1e6, 3)))
+            worst = sorted(worst, key=lambda x: -x[2])[:3]
+        prev = i
+    return count, worst
 
 
 PS_CHANNEL = "microsoft-windows-powershell/operational"
@@ -123,52 +132,57 @@ def aggregate(findings: list[Finding]) -> list[Finding]:
     """Fold repeats of the same finding into one with a count and a time span."""
     merged: dict[tuple, Finding] = {}
     for f in findings:
-        k = f.key()
-        if k not in merged:
-            merged[k] = f
-            continue
-        m = merged[k]
-        m.count += f.count
-        if len(m.record_offsets) == len(m.record_ids):             # offsets and files stay aligned with ids
-            m.record_offsets += f.record_offsets[:MAX_EVIDENCE - len(m.record_ids)]
-            m.record_files += f.record_files[:MAX_EVIDENCE - len(m.record_ids)]
-        m.record_ids += f.record_ids[:MAX_EVIDENCE - len(m.record_ids)]
-        if f.time_source != m.time_source:
-            m.time_source = "mixed"
-        times = [t for t in (m.time, m.last_time, f.time, f.last_time) if t]
-        if times:
-            m.time, m.last_time = min(times), max(times)
+        fold(merged, f)
     return list(merged.values())
+
+
+def fold(merged: dict[tuple, Finding], f: Finding) -> None:
+    """Fold one finding into `merged` as it is found, so a log of a million repeats holds one finding, not a million."""
+    k = f.key()
+    if k not in merged:
+        merged[k] = f
+        return
+    m = merged[k]
+    m.count += f.count
+    if len(m.record_offsets) == len(m.record_ids):             # offsets and files stay aligned with ids
+        m.record_offsets += f.record_offsets[:MAX_EVIDENCE - len(m.record_ids)]
+        m.record_files += f.record_files[:MAX_EVIDENCE - len(m.record_ids)]
+    m.record_ids += f.record_ids[:MAX_EVIDENCE - len(m.record_ids)]
+    if f.time_source != m.time_source:
+        m.time_source = "mixed"
+    times = [t for t in (m.time, m.last_time, f.time, f.last_time) if t]
+    if times:
+        m.time, m.last_time = min(times), max(times)
 
 
 def hunt(paths: list[Path], rules: list[Rule], settings: Settings | None = None,
          since: datetime | None = None, until: datetime | None = None,
          min_level: str = "info") -> tuple[list[Finding], list[LogStats]]:
     correlator = Correlator(settings)
-    findings: list[Finding] = []
+    merged: dict[tuple, Finding] = {}
     stats: list[LogStats] = []
     for path in paths:
         st = LogStats(str(path))
         stats.append(st)
         info = FileInfo(str(path))
-        ids: list[int] = []
-        times: dict[int, datetime] = {}
-        written: list[tuple[int, datetime]] = []
+        # one entry per record, kept as machine integers (8 bytes each): Python lists of ids and datetimes cost
+        # over 100 bytes per record, which grew with the log for a handful of lookups at its end
+        ids, times, written = array("Q"), array("q"), array("q")     # ids are u64; times in microseconds or NO_TIME
         forwarded = True
         blocks = ScriptBlocks()
         source = path.name
         try:
             for event in read_events(str(path), info):
                 ids.append(event.record_id)               # hidden ones too: they explain their own gap
+                times.append(_micros(event.time))
+                written.append(_micros(event.written))
                 forwarded = forwarded and event.channel == "ForwardedEvents"
                 source = f"{path.name} (recovered)" if event.recovered else path.name
                 if event.written:
-                    written.append((event.record_id, event.written))
                     if (event.time_source == "event_time"
                             and abs((event.written - event.time).total_seconds()) > MISMATCH_SECONDS):
                         st.time_mismatches.append(event.record_id)
                 if event.time:
-                    times[event.record_id] = event.time
                     st.first = min(st.first, event.time) if st.first else event.time
                     st.last = max(st.last, event.time) if st.last else event.time
                 if event.time and ((since and event.time < since) or (until and event.time > until)):
@@ -177,7 +191,7 @@ def hunt(paths: list[Path], rules: list[Rule], settings: Settings | None = None,
                 for rule in rules:
                     if rule.matches(event):
                         matched.add(rule.id)
-                        findings.append(Finding(event.time, rule.level, rule.title, rule.id, rule.mitre,
+                        fold(merged, Finding(event.time, rule.level, rule.title, rule.id, rule.mitre,
                                                 event.computer, rule.summary(event), source, event.record_id,
                                                 event.event_id, record_offsets=[event.offset],
                                                 record_files=[str(path)],
@@ -185,7 +199,7 @@ def hunt(paths: list[Path], rules: list[Rule], settings: Settings | None = None,
                 joined = blocks.add(event, matched)
                 for rule in rules if joined else []:
                     if rule.id not in joined.already and rule.matches(joined):   # found only across parts
-                        findings.append(Finding(joined.time, rule.level, rule.title, rule.id, rule.mitre,
+                        fold(merged, Finding(joined.time, rule.level, rule.title, rule.id, rule.mitre,
                                                 joined.computer, rule.summary(joined) + f" · reassembled from "
                                                 f"{len(joined.parts)} parts", source, joined.record_id, 4104,
                                                 record_ids=[e.record_id for e in joined.parts],
@@ -205,11 +219,13 @@ def hunt(paths: list[Path], rules: list[Rule], settings: Settings | None = None,
             st.time_mismatches = []
         st.incomplete_script_blocks = blocks.finish()
         st.missing = missing_ranges(ids)
-        st.backward_steps, st.largest_backward_steps = time_order(written)
-        findings += _integrity_findings(st, path.name, times)
+        st.backward_steps, st.largest_backward_steps = time_order(ids, written)
+        for f in _integrity_findings(st, path.name, _TimeOf(ids, times)):
+            fold(merged, f)
 
-    findings += correlator.run()
-    findings = [f for f in aggregate(findings) if rank(f.level) >= rank(min_level)]
+    for f in correlator.run():
+        fold(merged, f)
+    findings = [f for f in merged.values() if rank(f.level) >= rank(min_level)]
     findings.sort(key=_sort_key)
     return findings, stats
 
@@ -229,7 +245,29 @@ def _ranges(ids: list[int]) -> str:
     return ", ".join(spans[:5]) + (" ..." if len(spans) > 5 else "")
 
 
-def _integrity_findings(st: LogStats, source: str, times: dict[int, datetime]) -> list[Finding]:
+NO_TIME = -2 ** 63
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+
+
+def _micros(t: datetime | None) -> int:
+    return NO_TIME if t is None else (t - _EPOCH) // timedelta(microseconds=1)
+
+
+class _TimeOf:
+    """times.get(record_id) over the per-record arrays; only a few records are ever looked up."""
+
+    def __init__(self, ids: array, times: array):
+        self.ids, self.times = ids, times
+
+    def get(self, record_id: int) -> datetime | None:
+        try:
+            t = self.times[self.ids.index(record_id)]
+        except ValueError:
+            return None
+        return None if t == NO_TIME else _EPOCH + timedelta(microseconds=t)
+
+
+def _integrity_findings(st: LogStats, source: str, times: _TimeOf) -> list[Finding]:
     out = []
     if st.recovered:
         n = len(st.recovered)
