@@ -27,6 +27,7 @@ class LogStats:
     recovered: list[int] = field(default_factory=list)             # hidden records we brought back
     incomplete: list[str] = field(default_factory=list)            # parts skipped at a work limit
     error: str | None = None
+    sha256: str | None = None                                       # of the file as read; None if not read to its end
     backward_steps: int = 0                                         # write time earlier than the record before
     largest_backward_steps: list[tuple[int, int, float]] = field(default_factory=list)  # (id before, id, seconds)
     time_mismatches: list[int] = field(default_factory=list)        # ids whose event time != record write time
@@ -226,7 +227,7 @@ def hunt(paths: list[Path], rules: list[Rule], settings: Settings | None = None,
             st.error = str(e)
         st.events, st.errors, st.chunks = info.records, info.errors, info.chunks
         st.dirty, st.bad_checksums, st.recovered = info.dirty, info.bad_checksums, sorted(info.recovered)
-        st.incomplete, st.truncated = info.incomplete, list(info.truncated)
+        st.incomplete, st.truncated, st.sha256 = info.incomplete, list(info.truncated), info.sha256
         if ids and info.next_record_id > max(ids) + 1:            # a stale (dirty) header only lags, never leads
             st.truncated.append(f"the header's next record id is {info.next_record_id}, the last record read is "
                                 f"{max(ids)}: records {max(ids) + 1}-{info.next_record_id - 1} are missing from the end")

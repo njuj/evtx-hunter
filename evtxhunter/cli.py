@@ -201,7 +201,7 @@ def _finding_dict(f) -> dict:
 
 
 def _stats_dict(s: LogStats) -> dict:
-    return {"path": s.path, "events": s.events, "unreadable_records": s.errors, "chunks": s.chunks,
+    return {"path": s.path, "sha256": s.sha256, "events": s.events, "unreadable_records": s.errors, "chunks": s.chunks,
             "dirty": s.dirty, "first": s.first.isoformat() if s.first else None,
             "last": s.last.isoformat() if s.last else None, "bad_checksums": s.bad_checksums,
             "missing_record_ranges": s.missing, "recovered_record_ids": s.recovered, "intact": s.intact,

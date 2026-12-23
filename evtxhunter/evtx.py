@@ -17,6 +17,7 @@ records each parsing a new template) costs about 0.6 s instead of hours; a norma
 
 from __future__ import annotations
 
+import hashlib
 import struct
 import zlib
 from dataclasses import dataclass, field
@@ -574,6 +575,7 @@ class FileInfo:
     incomplete: list[str] = field(default_factory=list)  # parts not read because a work limit was reached
     truncated: list[str] = field(default_factory=list)   # where the file ends before its own structures do
     next_record_id: int = 0                              # from the file header; 0 if absent
+    sha256: str | None = None                            # of the bytes read, once read to the end; else None
 
 
 def _check_chunk(buf: bytes, index: int, info: FileInfo) -> None:
@@ -606,7 +608,9 @@ def read_events(path: str, info: FileInfo | None = None):
     """Yield every Event in the file. Unreadable records are counted in info.errors, never fatal."""
     info = info if info is not None else FileInfo(path)
     with open(path, "rb") as f:
+        digest = hashlib.sha256()                        # streamed over the bytes parsed: a log in use can change later
         header = f.read(FILE_HEADER_SIZE)
+        digest.update(header)
         if len(header) < 0x80 or header[:8] != FILE_MAGIC:
             raise ParseError(f"{path}: not an EVTX file")
         if zlib.crc32(header[:0x78]) & 0xFFFFFFFF != _u32(header, 0x7C)[0]:
@@ -619,12 +623,14 @@ def read_events(path: str, info: FileInfo | None = None):
         index = 0
         while True:
             buf = f.read(CHUNK_SIZE)
+            digest.update(buf)
             if 0 < len(buf) < CHUNK_SIZE and buf.strip(b"\0"):
                 info.truncated.append(f"chunk {index} cut short: the file ends {len(buf)} bytes into it")
             if len(buf) < CHUNK_HEADER_SIZE:
                 if index < listed:
                     info.truncated.append(f"the header lists {listed} chunks, the file holds {index}"
                                           + (" and part of one more" if buf.strip(b"\0") else ""))
+                info.sha256 = digest.hexdigest()
                 break
             if buf[:8] != CHUNK_MAGIC:                           # unused, zero-filled chunk
                 if index < listed or buf.strip(b"\0"):          # ...unless the header lists it, or it holds data

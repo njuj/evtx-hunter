@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+- JSON: each log has `sha256`, the SHA-256 of the bytes read, hashed while parsing (no second read); `null`
+  when the file was not read to its end (missing, refused, not an EVTX file). Additive: `schema_version` stays 2.
+
 ### Errors
 - An unexpected error (a bug) now exits 2, the documented error code, with Python's traceback escaped like the
   rest of the output. Before, it left main: exit 1, which means findings, and the traceback, which can quote
