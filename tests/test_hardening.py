@@ -428,6 +428,38 @@ class BuiltinRules(unittest.TestCase):
         for rid, eid, channel, data in positive:
             self.assertTrue(rules[rid].matches(Event(1, eid, "", channel, "", T0, data=data)), data)
 
+    def test_encoded_host_pattern_matches_as_before(self):
+        # the rewrite only makes the first part atomic (no retry of a later "powershell" in the same token): on a
+        # seeded corpus it must match the same strings, with the same spans, as the phase-4 pattern
+        old = re.compile(r"""hostapplication=\S*?(powershell|pwsh).*?\s[-/](e|ec|enc|enco|encod|encode|encoded|"""
+                         r"""encodedc|encodedcommand)\s+['\"]?[a-z0-9+/]{16}""")
+        new = {r.id: r for r in load_builtin()}["ps-classic-encoded-host"].where[0].values[0]
+        parts = ["hostapplication=", "HostApplication=", "powershell", "pwsh", "PowerShell.exe", "pwsh.exe", " ", "\t",
+                 "\n", "  ", "-", "/", "e", "ec", "enc", "encodedcommand", "-e", "/enc", "-EncodedCommand", "'", '"',
+                 "SQBFAFgAIAAoAE4A", "aaaaaaaaaaaaaaaa", "x", "C:\\Windows\\", "-nop", "=", "+/"]
+        rng = random.Random(20261223)
+        texts = ["".join(rng.choice(parts) for _ in range(rng.randint(1, 30))).lower() for _ in range(3000)]
+        for _ in range(3000):          # near-matches: a command line with one or two parts dropped, doubled or swapped
+            line = ["hostapplication=", rng.choice(["c:\\x\\", "", "pwsh"]), rng.choice(["powershell", "pwsh", "power"]),
+                    rng.choice([".exe", "", "powershell"]), rng.choice([" ", "\t", "", "\n"]), rng.choice(["-nop ", ""]),
+                    rng.choice(["-", "/", ""]), rng.choice(["e", "enc", "encodedcommand", "en", "encodedcommandx"]),
+                    rng.choice([" ", "  ", "", "\t"]), rng.choice(["'", '"', ""]),
+                    rng.choice(["sqbfafgaiaaoae4a", "aaaaaaaaaaaaaaa", "+/+/+/+/+/+/+/+/x", "a" * 40])]
+            for _ in range(rng.randint(0, 2)):
+                i, j = rng.randrange(len(line)), rng.randrange(len(line))
+                line[i], line[j] = rng.choice([(line[j], line[i]), (line[i] * 2, line[j]), ("", line[j])])
+            texts.append("".join(line))
+        texts += ["hostapplication=powershell" + "x" * 16000 + " " * 16000, "hostapplication=" + "powershell" * 3200,
+                  "hostapplication=c:\\windows\\system32\\windowspowershell\\v1.0\\powershell.exe -nop -enc "
+                  "sqbfafgaiaaoae4azqb3ac0atwbiagoazqbjahqa", "procdump " * 3600,
+                  "procdump64.exe -accepteula -ma lsass.exe out.dmp", "x procdumpx then procdump -ma lsass.exe"]
+        spans = [(m is not None, m and m.span()) for m in map(old.search, texts)]
+        differ = [(t[:80], a, b) for t, a, b in zip(texts, spans, (new.search(t) for t in texts))
+                  if a != (b is not None, b and b.span())]
+        self.assertEqual(differ[:3], [])
+        self.assertEqual(len(texts), 6006)
+        self.assertGreater(sum(found for found, _ in spans), 100)     # the corpus holds matches, not only misses
+
     def test_windows_own_rundll32_tasks_are_not_high(self):
         tasks = [r for r in load_builtin() if r.id.startswith("scheduled-task")]
 

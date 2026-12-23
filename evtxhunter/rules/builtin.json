@@ -1276,7 +1276,7 @@
         [
           "*|re",
           [
-            "hostapplication=\\S*?(powershell|pwsh).*?\\s[-/](e|ec|enc|enco|encod|encode|encoded|encodedc|encodedcommand)\\s+['\\\"]?[a-z0-9+/]{16}"
+            "hostapplication=(?=(\\S*?(?:powershell|pwsh)))\\1.*?\\s[-/](e|ec|enc|enco|encod|encode|encoded|encodedc|encodedcommand)\\s+['\\\"]?[a-z0-9+/]{16}"
           ]
         ]
       ],

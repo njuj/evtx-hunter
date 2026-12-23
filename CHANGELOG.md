@@ -65,6 +65,11 @@
   `time_source` (`event_time`, `record_written` or `mixed`). JSON and CSV gain the two fields; nothing is renamed.
 
 ### Detection
+- `ps-classic-encoded-host` no longer takes superlinear time on an event whose HostApplication word repeats
+  `powershell`: the part up to the first `powershell`/`pwsh` is matched once instead of being retried for every later
+  one in the same word. 3,200 repetitions took 3.36 s (0.3.0 said 1.3 s on a faster run), now 0.001 s. It matches the
+  same strings with the same spans as before (6,006 generated and known cases). Many `hostapplication=` starts on
+  one line still cost time in proportion to their number times the line length (about 2 s at 32,000 characters).
 - `time-mismatch` (medium): a record whose event time and header write time differ by more than 2 s (none on
   74,141 real records). The log is no longer `intact`; ids in JSON `time_mismatches`.
 - Per log, `backward_steps` and `largest_backward_steps`: write times that go back in record-id order. Counted,
