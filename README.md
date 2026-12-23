@@ -153,7 +153,11 @@ evtx-hunter logs/ --rules my-rules/           # add your own detections
 evtx-hunter logs/ --sigma sigma/rules/windows # run SigmaHQ's rules as well
 ```
 
-**Exit codes:** `0` nothing at/above `--fail-on` (default `high`) · `1` findings · `2` error
+**Exit codes:** `0` nothing at/above `--fail-on` (default `high`) · `1` findings · `2` error: a bad option, rule or
+Sigma file, no `.evtx` file to read, no log that could be read, or an unexpected error (a bug: Python's traceback,
+escaped, on stderr). A path that does not exist is named on stderr and the other paths are read; a log that cannot be
+read is listed as `unreadable` in the report (`error` in the JSON). Either way the exit code then comes from the
+findings of the logs that were read.
 
 Getting logs: `wevtutil epl Security C:\cases\Security.evtx` (needs admin for Security), or copy `C:\Windows\System32\winevt\Logs\*.evtx` from a mounted image. Never commit real logs: they contain host names, accounts and addresses (this repo's `.gitignore` refuses `*.evtx` outside the demo).
 

@@ -32,6 +32,25 @@ class CLITest(unittest.TestCase):
         code, out, _ = self.run_cli(self.dir, "--json", *extra)
         return code, json.loads(out)
 
+    def test_exit_codes_as_the_readme_says(self):
+        missing = self.dir / "nope.evtx"
+        code, out, err = self.run_cli(self.dir / "Security.evtx", missing, "--json")
+        self.assertEqual(code, 1)                                   # the findings of the log that was read
+        self.assertIn("nope.evtx", err)
+        json.loads(out)
+        empty = self.dir / "empty.evtx"
+        empty.write_bytes(b"")
+        try:
+            code, out, _ = self.run_cli(empty, "--json")
+            self.assertEqual(code, 2)                               # no log could be read
+            self.assertTrue(json.loads(out)["logs"][0]["error"])
+            code, out, _ = self.run_cli(self.dir / "Security.evtx", empty, "--json")
+            self.assertEqual(code, 1)                               # one log read: its findings decide, not 2
+        finally:
+            empty.unlink()
+        self.assertEqual(self.run_cli(missing)[0], 2)
+        self.assertEqual(self.run_cli(self.dir, "--rules", missing)[0], 2)
+
     def test_the_whole_intrusion_is_reconstructed(self):
         code, doc = self.report()
         self.assertEqual(code, 1)
