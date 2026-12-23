@@ -92,6 +92,9 @@ class Event:
     pid: int | None = None
     data: dict[str, str] = field(default_factory=dict)
     recovered: bool = False          # hidden inside another record; Windows does not show it
+    offset: int | None = None        # file offset of the record (its "**" magic)
+    written: datetime | None = None  # the record header's own time: when the event log service wrote it
+    time_source: str | None = None   # "event_time" (System/TimeCreated) or "record_written" (header fallback)
 
     def get(self, key: str, default: str = "") -> str:
         return self.data.get(key, default)
@@ -136,8 +139,9 @@ def _iso(dt: datetime | None) -> str:
 class _Chunk:
     """One 64 KiB chunk with its string and template caches. All offsets are chunk-relative."""
 
-    def __init__(self, buf: bytes):
+    def __init__(self, buf: bytes, base: int = 0):
         self.buf = buf
+        self.base = base                                         # file offset of the chunk
         self.names: dict[int, str] = {}
         self.templates: dict[int, list] = {}
         self.depth = 0
@@ -516,17 +520,20 @@ def build_event(nodes, values, record_id: int, written: datetime | None, budget:
     sysf: dict[str, str] = {}
     data: dict[str, str] = {}
     _flatten(nodes, values, sysf, data, None, budget or Budget(), {})
+    created = _parse_time(sysf.get("time"))
     return Event(
         record_id=_to_int(sysf.get("record_id")) or record_id,
         event_id=_to_int(sysf.get("event_id")),
         provider=sysf.get("provider", ""),
         channel=sysf.get("channel", ""),
         computer=sysf.get("computer", ""),
-        time=_parse_time(sysf.get("time")) or written,
+        time=created or written,
         level=_to_int(sysf.get("level")),
         user_sid=sysf.get("user_sid") or None,
         pid=_to_int(sysf.get("pid")),
         data=data,
+        written=written,
+        time_source="event_time" if created else "record_written" if written else None,
     )
 
 
@@ -578,7 +585,7 @@ def read_events(path: str, info: FileInfo | None = None):
                 continue
             info.chunks += 1
             _check_chunk(buf, index, info)
-            chunk = _Chunk(buf)
+            chunk = _Chunk(buf, FILE_HEADER_SIZE + index * CHUNK_SIZE)
             yield from _chunk_events(chunk, info)
             if chunk.work <= 0:
                 info.incomplete.append(f"chunk {index}: work limit reached, the rest of the chunk was not read")
@@ -629,6 +636,7 @@ def _chunk_events(chunk: _Chunk, info: FileInfo):
             info.errors += 1
         else:
             info.records += 1
+            event.offset = chunk.base + pos
             yield event
             yield from _hidden_records(chunk, info, end, pos + size)
         pos += size
@@ -658,6 +666,7 @@ def _hidden_records(chunk: _Chunk, info: FileInfo, start: int, stop: int):
             k += 8
             continue
         event.recovered = True
+        event.offset = chunk.base + k
         info.recovered.append(event.record_id)
         yield event
         k += size

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Output
+- Findings carry `record_offsets` (file offset of each evidence record, aligned with `record_ids`) and
+  `time_source` (`event_time`, `record_written` or `mixed`). JSON and CSV gain the two fields; nothing is renamed.
+
 ## 0.3.1
 
 ### Output

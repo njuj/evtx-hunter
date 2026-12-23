@@ -174,7 +174,7 @@ Rules for AMSI-bypass and credential-tool strings are written with character cla
 
 ## How sure is it
 
-A finding says which rule fired (`rule_id`), the ATT&CK ids, the record it came from and, in JSON and CSV, `record_ids`: every record behind a folded or correlated finding, up to 100. A brute-force finding lists each failed logon, a new-admin finding the account creation and the group change.
+A finding says which rule fired (`rule_id`), the ATT&CK ids, the record it came from and, in JSON and CSV, `record_ids`: every record behind a folded or correlated finding, up to 100. A brute-force finding lists each failed logon, a new-admin finding the account creation and the group change. A single-event finding also has `record_offsets`: the file offset of each of those records (the `**` record signature), in the same order, so the bytes can be found again with a hex editor; a correlation or log-integrity finding leaves it empty. `time_source` says what `time` is: `event_time` (the event's `System/TimeCreated/@SystemTime`), `record_written` (the record header's write time, used only when the event has no SystemTime), or `mixed` for a folded finding whose events differ.
 
 The level belongs to the rule; it is not a score. A single-event rule says a field looked like something (a command line naming `certutil -urlcache`), not that it did harm, and keyword rules are only as specific as their words: management agents that launch encoded PowerShell trip the `medium` rule. A correlation says how many events over what span. `critical` marks what is rarely benign, such as hidden records, an LSASS dump, a brute force that succeeded or shadow copies being deleted.
 
@@ -197,7 +197,7 @@ Windows registers its own scheduled tasks as `%windir%\system32\rundll32.exe` on
   A unit is one XML node, value or attribute, or 64 characters of text; "measured" means SigmaHQ's 474 regression logs, the demo and 50,000 generated records. A record over its limit is counted as unreadable. A chunk over its limit is cut: the log is shown as *not fully analysed*, listed in JSON `incomplete`, and gets the `medium` finding `analysis-incomplete`. The most expensive chunk built for the tests takes 0.6 s; a normal one takes 13 ms. An embedded XML value is expanded once per record, however often a template names it.
 * **A damaged record header** is counted as unreadable and the walk resumes at the next intact record, so it no longer hides the rest of its chunk. A chunk whose free-space offset is out of range is reported as a checksum problem, because its records checksum cannot be checked.
 * **Terminal safety.** Event fields are written by whoever wrote the event. In the text report, control characters, bidi overrides and line breaks in them are escaped (`\x1b`, `\u202e`, `\x0a`), so a command line cannot retitle or clear the terminal, reverse a file name or add a fake finding line. JSON keeps the raw value (escaped by JSON itself). A CSV cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading `'`, so a spreadsheet does not run it as a formula.
-* **JSON** has `schema_version: 2`. The changes are additive: `incomplete` per log, `record_ids` per finding.
+* **JSON** has `schema_version: 2`. The changes are additive: `incomplete` per log, `record_ids`, `record_offsets` and `time_source` per finding.
 
 ## Layout
 

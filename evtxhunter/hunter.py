@@ -50,7 +50,11 @@ def aggregate(findings: list[Finding]) -> list[Finding]:
             continue
         m = merged[k]
         m.count += f.count
+        if len(m.record_offsets) == len(m.record_ids):             # offsets stay aligned with ids
+            m.record_offsets += f.record_offsets[:MAX_EVIDENCE - len(m.record_ids)]
         m.record_ids += f.record_ids[:MAX_EVIDENCE - len(m.record_ids)]
+        if f.time_source != m.time_source:
+            m.time_source = "mixed"
         times = [t for t in (m.time, m.last_time, f.time, f.last_time) if t]
         if times:
             m.time, m.last_time = min(times), max(times)
@@ -84,7 +88,8 @@ def hunt(paths: list[Path], rules: list[Rule], settings: Settings | None = None,
                     if rule.matches(event):
                         findings.append(Finding(event.time, rule.level, rule.title, rule.id, rule.mitre,
                                                 event.computer, rule.summary(event), source, event.record_id,
-                                                event.event_id))
+                                                event.event_id, record_offsets=[event.offset],
+                                                time_source=event.time_source))
                 correlator.feed(event, source)
         except (ParseError, OSError) as e:
             st.error = str(e)

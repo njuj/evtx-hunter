@@ -173,7 +173,8 @@ def _finding_dict(f) -> dict:
     return {"time": f.time.isoformat() if f.time else None, "level": f.level, "title": f.title,
             "rule_id": f.rule_id, "mitre": list(f.mitre), "computer": f.computer, "summary": f.summary,
             "source": f.source, "record_id": f.record_id, "event_id": f.event_id, "count": f.count,
-            "last_time": f.last_time.isoformat() if f.last_time else None, "record_ids": f.record_ids}
+            "last_time": f.last_time.isoformat() if f.last_time else None, "record_ids": f.record_ids,
+            "record_offsets": f.record_offsets, "time_source": f.time_source}
 
 
 def _stats_dict(s: LogStats) -> dict:
@@ -222,6 +223,7 @@ def main(argv: list[str] | None = None) -> int:
                 row = _finding_dict(f)
                 row["mitre"] = " ".join(row["mitre"])
                 row["record_ids"] = " ".join(map(str, row["record_ids"]))
+                row["record_offsets"] = " ".join(map(str, row["record_offsets"]))
                 writer.writerow({k: _cell(v) for k, v in row.items()})
     if args.json:
         print(json.dumps({"version": __version__, "schema_version": 2, "logs": [_stats_dict(s) for s in stats],
