@@ -608,7 +608,7 @@ def read_events(path: str, info: FileInfo | None = None):
     """Yield every Event in the file. Unreadable records are counted in info.errors, never fatal."""
     info = info if info is not None else FileInfo(path)
     with open(path, "rb") as f:
-        digest = hashlib.sha256()                        # streamed over the bytes parsed: a log in use can change later
+        digest = hashlib.sha256()                        # every byte read; set only once read to the end of the file
         header = f.read(FILE_HEADER_SIZE)
         digest.update(header)
         if len(header) < 0x80 or header[:8] != FILE_MAGIC:
