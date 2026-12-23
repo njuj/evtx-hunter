@@ -198,11 +198,14 @@ All times are UTC. Each record has two: the event's `System/TimeCreated/@SystemT
 the event time, and the write time in the record header. Windows writes the same value to both (no difference on
 74,141 real records from one Windows 11 machine, exported with `wevtutil epl` on 2026-12-22 and not kept: System
 38,387, Application 32,069, Microsoft-Windows-PowerShell/Operational 2,336, Microsoft-Windows-WMI-Activity/Operational
-1,349), so a
+1,349; a second export the same day, 87,930 records over eight logs that add Windows PowerShell, Windows
+Defender, TerminalServices-LocalSessionManager and Bits-Client, also had none), so a
 record where they are more than 2 seconds apart is listed in `time_mismatches` and reported as the `medium` finding
-`time-mismatch`: an edited event time, or a log written by some other tool. Security and Sysmon logs, the ones a
-tamperer is most likely to edit, were not in that calibration (reading Security needs admin), so the false-positive
-rate there is unverified. A log whose every record is in `ForwardedEvents` is skipped, since collected events keep
+`time-mismatch`: an edited event time, or a log written by some other tool. Sysmon was checked only on the 423
+Sysmon records in SigmaHQ's public regression logs (one differs, by 0.088 s; none by more than 1 s) and Security
+only on 2 records there; a full Security or Sysmon log, the ones a tamperer is most likely to edit, was not in the
+calibration (reading Security needs admin, Sysmon is not installed here), so the false-positive rate on those is
+unverified. A log whose every record is in `ForwardedEvents` is skipped, since collected events keep
 the source machine's time; this is decided per file, because one record's Channel is as easy to edit as its time.
 
 Record ids only go up, but times can step backwards: an event logged late, or the clock corrected at boot. The
