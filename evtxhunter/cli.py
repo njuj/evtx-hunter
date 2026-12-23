@@ -87,7 +87,7 @@ def collect(paths: list[Path], recursive: bool) -> list[Path]:
             files.append(p)
         else:
             print(f"evtx-hunter: no such file or directory: {p}", file=sys.stderr)
-    return files
+    return sorted(files)            # the same logs give the same report whatever order they are named in
 
 
 def _glyphs(stream) -> dict:

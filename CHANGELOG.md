@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Output order
+- Logs are read in path order, so a finding folded across logs and the order of findings at the same time no
+  longer depend on the order the logs were named in.
+
 ### Docs
 - README: "Time fields in regtrace and evtx-hunter", the same note in both tools, saying what every time field
   in the JSON is (event, last-write, file-modified) so the two can share one timeline.
