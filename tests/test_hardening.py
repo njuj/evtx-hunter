@@ -539,6 +539,14 @@ class Output(TempDir):
         from evtxhunter.cli import _escape
         self.assertEqual(_escape("a\u0378b\u2065c\ue000d"), "a\\u0378b\\u2065c\ue000d")
 
+    def test_lone_surrogates_are_escaped(self):
+        # Cs, as memcore, ghost-hunter and the other tools escape it (phase-4 I7). The EVTX reader decodes UTF-16 with
+        # replacement, so no lone surrogate comes from a log today; a value from elsewhere (a Sigma rule, a path)
+        # printed raw would become "?" on stdout (errors="replace") and lose what it was
+        from evtxhunter.cli import _escape
+        self.assertEqual(_escape("a\ud800b\udfffc"), "a\\ud800b\\udfffc")
+        self.assertEqual(_escape("\U0001f600"), "\U0001f600")              # a real pair is one printable character
+
     def test_csv_cells_cannot_be_formulas(self):
         self.cli("--csv", str(self.dir / "t.csv"))
         with open(self.dir / "t.csv", encoding="utf-8", newline="") as fh:

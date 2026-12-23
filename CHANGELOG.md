@@ -31,6 +31,8 @@
 - Unassigned code points (Unicode category Cn, for example U+0378) print escaped too: which code points are
   assigned depends on the Python's Unicode version, and a newer Unicode may make one a format character.
   Private-use characters stay as they are. `--json` already escaped them.
+- A lone surrogate (Unicode category Cs) prints escaped (`\ud800`) like the other categories. The EVTX reader never
+  produces one; a value from elsewhere (a rule file, a path) printed raw became `?` and lost what it was.
 - The text report escapes by Unicode category (Cc, Cf, Zl, Zp) instead of a fixed list, so tag characters
   (U+E0000-U+E007F) and other format characters are escaped too.
 

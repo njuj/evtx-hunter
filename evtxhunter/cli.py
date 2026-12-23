@@ -25,12 +25,12 @@ UNICODE = {"sep": "·", "fix": "└", "arrow": "→"}
 ASCII = {"sep": "|", "fix": "`-", "arrow": "->"}
 # Event fields come from whoever wrote the event: escape sequences, bidi overrides and newlines in them
 # could retitle or clear the terminal, reverse a file name or forge a finding line, so they print as \x1b.
-# Decided by Unicode category (control, format, line and paragraph separator, unassigned), so tag characters and
-# any other format character are caught too, and a code point this Python's Unicode table does not know yet (it may
-# be a format character in a newer Unicode) is escaped, not passed raw; private-use characters (Co) stay as they
-# are. The listed ones stay escaped whatever the category table says.
+# Decided by Unicode category (control, format, line and paragraph separator, lone surrogate, unassigned), so tag
+# characters and any other format character are caught too, and a code point this Python's Unicode table does not
+# know yet (it may be a format character in a newer Unicode) is escaped, not passed raw; private-use characters (Co)
+# stay as they are. The listed ones stay escaped whatever the category table says.
 _UNSAFE = re.compile("[\x00-\x1f\x7f-\x9f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]")
-_ESCAPED = {"Cc", "Cf", "Zl", "Zp", "Cn"}
+_ESCAPED = {"Cc", "Cf", "Zl", "Zp", "Cs", "Cn"}
 _FORMULA = ("=", "+", "-", "@", "\t", "\r")                     # a CSV cell starting with these is a formula
 
 
@@ -40,7 +40,7 @@ def _hex(ch: str) -> str:
 
 
 def _escape(text: str) -> str:
-    if text.isprintable():                       # no Cc, Cf, Zl, Zp or Cn in it: the common case, at C speed
+    if text.isprintable():                       # no Cc, Cf, Zl, Zp, Cs or Cn in it: the common case, at C speed
         return text
     return "".join(_hex(c) if _UNSAFE.match(c) or unicodedata.category(c) in _ESCAPED else c for c in text)
 
