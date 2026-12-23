@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Terminal safety
+- Unassigned code points (Unicode category Cn, for example U+0378) print escaped too: which code points are
+  assigned depends on the Python's Unicode version, and a newer Unicode may make one a format character.
+  Private-use characters stay as they are. `--json` already escaped them.
 - The text report escapes by Unicode category (Cc, Cf, Zl, Zp) instead of a fixed list, so tag characters
   (U+E0000-U+E007F) and other format characters are escaped too.
 

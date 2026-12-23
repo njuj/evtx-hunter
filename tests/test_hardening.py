@@ -481,6 +481,12 @@ class Output(TempDir):
                          r"a\U000e0041\U000e0001b\U000110bd\U0001d173\u0600\u2028\u2029\x85\u2066c")
         self.assertEqual(_escape("plain text, é ü 日本 · →"), "plain text, é ü 日本 · →")
 
+    def test_unassigned_code_points_are_escaped(self):
+        # U+0378 and U+2065 are unassigned in every Unicode version so far: a newer one may make them format
+        # characters, so they are escaped; U+E000 is private use (Co) and stays as it is
+        from evtxhunter.cli import _escape
+        self.assertEqual(_escape("a\u0378b\u2065c\ue000d"), "a\\u0378b\\u2065c\ue000d")
+
     def test_csv_cells_cannot_be_formulas(self):
         self.cli("--csv", str(self.dir / "t.csv"))
         with open(self.dir / "t.csv", encoding="utf-8", newline="") as fh:
