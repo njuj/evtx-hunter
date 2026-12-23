@@ -481,6 +481,21 @@ class Output(TempDir):
                          r"a\U000e0041\U000e0001b\U000110bd\U0001d173\u0600\u2028\u2029\x85\u2066c")
         self.assertEqual(_escape("plain text, é ü 日本 · →"), "plain text, é ü 日本 · →")
 
+    def test_an_unexpected_error_exits_2_with_an_escaped_traceback(self):
+        # before, a bug raised out of main: exit 1 (which means findings) and a raw traceback
+        import contextlib
+        import io
+        from unittest import mock
+        from evtxhunter import cli
+        err = io.StringIO()
+        with mock.patch.object(cli, "hunt", side_effect=RuntimeError("bug \x1b]0;owned\x07 \u202e")), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(err):
+            code = cli.main([str(self.dir / "Security.evtx"), "--no-color"])
+        err = err.getvalue()
+        self.assertEqual(code, 2)                         # the error code, not 1 (findings)
+        self.assertIn("RuntimeError: bug \\x1b]0;owned\\x07 \\u202e", err)
+        self.assertNotIn("\x1b", err)
+
     def test_unassigned_code_points_are_escaped(self):
         # U+0378 and U+2065 are unassigned in every Unicode version so far: a newer one may make them format
         # characters, so they are escaped; U+E000 is private use (Co) and stays as it is

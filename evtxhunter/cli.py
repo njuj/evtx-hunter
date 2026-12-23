@@ -9,6 +9,7 @@ import os
 import re
 import unicodedata
 import sys
+import traceback
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -205,6 +206,17 @@ def _stats_dict(s: LogStats) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
+    try:
+        return _main(argv)
+    except Exception:  # noqa: BLE001 - a bug: Python's traceback, escaped (it can quote the input), and 2, the error code
+        if hasattr(sys.stderr, "reconfigure"):
+            sys.stderr.reconfigure(errors="backslashreplace")   # a cp1252 console must not fail here
+        for line in traceback.format_exc().rstrip("\n").split("\n"):   # not splitlines(): it also splits on \x1c, \x85, \u2028
+            print(_escape(line), file=sys.stderr)
+        return 2
+
+
+def _main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         since, until = parse_date(args.since), parse_date(args.until, end_of_day=True)

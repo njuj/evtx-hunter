@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Errors
+- An unexpected error (a bug) now exits 2, the documented error code, with Python's traceback escaped like the
+  rest of the output. Before, it left main: exit 1, which means findings, and the traceback, which can quote
+  the input, raw on stderr.
+
 ### Parser
 - REAL32 and REAL64 values print as Windows prints them (`%.7g` / `%.15g`, three-digit exponent, `1.#INF`,
   `1.#QNAN`, `-1.#IND`, `1.#SNAN`) and SYSTEMTIME values to 100 ns (`.9400000Z`), as FILETIME already was.
