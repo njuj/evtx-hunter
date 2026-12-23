@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Parser
+- REAL32 and REAL64 values print as Windows prints them (`%.7g` / `%.15g`, three-digit exponent, `1.#INF`,
+  `1.#QNAN`, `-1.#IND`, `1.#SNAN`) and SYSTEMTIME values to 100 ns (`.9400000Z`), as FILETIME already was.
+  Before, `0` read as `0.0`, `0.0160000007599592` as `0.01600000075995922` and `...25.9400000Z` as `...25.940Z`:
+  1,090 values in 4 of 122 real logs exported on one Windows 11 machine differed from `wevtutil`.
+
 ### Terminal safety
 - Unassigned code points (Unicode category Cn, for example U+0378) print escaped too: which code points are
   assigned depends on the Python's Unicode version, and a newer Unicode may make one a format character.

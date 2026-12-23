@@ -45,7 +45,16 @@ def sid_bytes(sid: str) -> bytes:
     return bytes([revision, len(subs)]) + authority.to_bytes(6, "big") + struct.pack(f"<{len(subs)}I", *subs)
 
 
+@dataclass(frozen=True)
+class Raw:
+    """A substitution value given as its Binary XML value type and bytes (REAL64 0x0C, SYSTEMTIME 0x12, ...)."""
+    vtype: int
+    data: bytes
+
+
 def _encode(value) -> tuple[int, bytes]:
+    if isinstance(value, Raw):
+        return value.vtype, value.data
     if isinstance(value, list):
         return T_WSTRING_ARRAY, "".join(f"{v}\x00" for v in value).encode("utf-16-le")
     if isinstance(value, int):

@@ -2,15 +2,41 @@ import os
 import shutil
 import tempfile
 import unittest
+import struct
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from evtxwriter import Ev, name_hash, write_evtx
+from evtxwriter import Ev, Raw, name_hash, write_evtx
 
 from evtxhunter.evtx import FileInfo, ParseError, _filetime_str, read_events
 from evtxhunter.hunter import missing_ranges
 
 T0 = datetime(2026, 10, 30, 21, 10, 5, 123456, tzinfo=timezone.utc)
+
+# REAL64 (0x0C), REAL32 (0x0B) and SYSTEMTIME (0x12) values with the text wevtutil printed for each (Windows 11,
+# 2026-12-22): the first five REAL64 and the first SYSTEMTIME are values seen in real logs of that machine
+_D = lambda x: Raw(0x0C, struct.pack("<d", x))                                     # noqa: E731
+_F = lambda x: Raw(0x0B, struct.pack("<f", x))                                     # noqa: E731
+_Q = lambda bits: Raw(0x0C, struct.pack("<Q", bits))                               # noqa: E731
+_ST = lambda *f: Raw(0x12, struct.pack("<8H", *f))                                 # noqa: E731
+WINDOWS_RENDERS = {
+    "d0": (_D(0.0), "0"), "d1": (_D(4.0), "4"), "d2": (_D(328.0), "328"),
+    "d3": (_D(0.01600000075995922), "0.0160000007599592"), "d4": (_D(0.06300000101327896), "0.063000001013279"),
+    "d5": (_D(-0.0), "-0"), "d6": (_D(1 / 3), "0.333333333333333"), "d7": (_D(1e15), "1e+015"),
+    "d8": (_D(123456789012345678.0), "1.23456789012346e+017"), "d9": (_D(2.5e-7), "2.5e-007"),
+    "d10": (_D(5e-324), "4.94065645841247e-324"), "d11": (_D(1.7976931348623157e308), "1.79769313486232e+308"),
+    "d12": (_D(100000000000000.5), "100000000000000"), "d13": (_D(float("inf")), "1.#INF"),
+    "d14": (_D(float("-inf")), "-1.#INF"), "d15": (_Q(0x7FF8000000000000), "1.#QNAN"),
+    "d16": (_Q(0xFFF8000000000000), "-1.#IND"), "d17": (_Q(0x7FF0000000000001), "1.#SNAN"),
+    "d18": (_Q(0xFFF0000000000001), "-1.#SNAN"), "d19": (_Q(0x7FF8000000000123), "1.#QNAN"),
+    "f0": (_F(0.1), "0.1"), "f1": (_F(16777217.0), "1.677722e+007"), "f2": (_F(3.4e38), "3.4e+038"),
+    "f3": (_F(0.016), "0.016"), "f4": (Raw(0x0B, struct.pack("<I", 1)), "1.401298e-045"),
+    "f5": (Raw(0x0B, struct.pack("<I", 0x7F800001)), "1.#QNAN"), "f6": (Raw(0x0B, struct.pack("<I", 0xFFC00000)), "-1.#IND"),
+    "f7": (Raw(0x0B, struct.pack("<I", 0xFF800001)), "-1.#QNAN"), "f8": (_F(float("-inf")), "-1.#INF"),
+    "s0": (_ST(2026, 11, 0, 8, 0, 5, 25, 940), "2026-11-08T00:05:25.9400000Z"),
+    "s1": (_ST(2026, 1, 9, 1, 0, 0, 0, 999), "2026-01-01T00:00:00.9990000Z"),
+    "s2": (_ST(2000, 2, 0, 29, 0, 0, 0, 0), "2000-02-29T00:00:00.0000000Z"),
+}
 
 
 class TempDir(unittest.TestCase):
@@ -88,6 +114,13 @@ class ReaderTest(TempDir):
         # 1 Jan 2020 = 116444736000000000 (Unix epoch) + 1577836800 s * 10^7
         self.assertEqual(_filetime_str(132_223_104_001_234_567), "2020-01-01T00:00:00.1234567Z")
 
+    def test_real_and_systemtime_rendering_matches_windows(self):
+        # synthetic values; the expected text is what wevtutil printed for the same bytes
+        path = self.write([Ev(1, T0, 1, provider="P", channel="Application",
+                              data={k: v for k, (v, _) in WINDOWS_RENDERS.items()})])
+        [e] = list(read_events(str(path)))
+        self.assertEqual({k: e.data[k] for k in WINDOWS_RENDERS}, {k: t for k, (_, t) in WINDOWS_RENDERS.items()})
+
     def test_name_hash_matches_a_real_log(self):
         self.assertEqual(name_hash("Event"), 0x0CBA)              # stored hash read from a real System.evtx
 
@@ -110,6 +143,14 @@ class AgainstWindowsTest(TempDir):
         path = self.write(events)
         result = compare(str(path))
         self.assertEqual(result["reference"], 1200)
+        self.assertEqual(sum(result["mismatches"].values()), 0, result["examples"])
+
+    def test_windows_renders_reals_and_systemtimes_like_we_do(self):
+        from wevtutil_diff import compare
+        path = self.write([Ev(1, T0, 1, provider="P", channel="Application",
+                              data={k: v for k, (v, _) in WINDOWS_RENDERS.items()})])
+        result = compare(str(path))
+        self.assertEqual(result["reference"], 1)
         self.assertEqual(sum(result["mismatches"].values()), 0, result["examples"])
 
     @unittest.skipUnless(os.environ.get("CI") or os.environ.get("EVTXHUNTER_DIFF"), "slow: set EVTXHUNTER_DIFF=1")

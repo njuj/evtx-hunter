@@ -128,8 +128,27 @@ def _sid(b: bytes) -> str:
 
 
 def _systemtime(b: bytes) -> str:
+    """SYSTEMTIME to 100 ns (7 places) as Windows prints it. A date Windows cannot convert (month 13, a year past
+    9999) keeps its own fields here, where Windows shows the 1601 epoch or the year modulo 10000."""
     y, mo, _dow, d, h, mi, s, ms = struct.unpack_from("<8H", b)
-    return f"{y:04d}-{mo:02d}-{d:02d}T{h:02d}:{mi:02d}:{s:02d}.{ms:03d}Z"
+    return f"{y:04d}-{mo:02d}-{d:02d}T{h:02d}:{mi:02d}:{s:02d}.{ms * 10000:07d}Z"
+
+
+def _real(b: bytes, pos: int, wide: bool) -> str:
+    """REAL32 / REAL64 as wevtutil prints them (checked against wevtutil on real and written logs): C's %.7g /
+    %.15g with a three-digit exponent, and the C runtime's names for infinity and NaN."""
+    (bits,) = struct.unpack_from("<Q" if wide else "<I", b, pos)       # struct.error on a short value
+    sign, frac_bits = bits >> (63 if wide else 31), 52 if wide else 23
+    frac, exp = bits & ((1 << frac_bits) - 1), (bits >> frac_bits) & (0x7FF if wide else 0xFF)
+    if exp == (0x7FF if wide else 0xFF):
+        quiet = frac >> (frac_bits - 1)
+        # a REAL32 is widened to double first, which makes a signalling NaN quiet
+        name = ("INF" if not frac else "SNAN" if wide and not quiet else
+                "IND" if sign and frac == 1 << (frac_bits - 1) else "QNAN")
+        return f"{'-' if sign else ''}1.#{name}"
+    text = "%.*g" % (15 if wide else 7, struct.unpack_from("<d" if wide else "<f", b, pos)[0])
+    head, e, power = text.partition("e")
+    return f"{head}e{power[0]}{power[1:].zfill(3)}" if e else text
 
 
 def _iso(dt: datetime | None) -> str:
@@ -273,8 +292,8 @@ class _Chunk:
             0x08: lambda: str(_u32(b, pos)[0]),
             0x09: lambda: str(struct.unpack_from("<q", b, pos)[0]),
             0x0A: lambda: str(_u64(b, pos)[0]),
-            0x0B: lambda: repr(struct.unpack_from("<f", b, pos)[0]),
-            0x0C: lambda: repr(struct.unpack_from("<d", b, pos)[0]),
+            0x0B: lambda: _real(b, pos, False),
+            0x0C: lambda: _real(b, pos, True),
             0x0D: lambda: "true" if _u32(b, pos)[0] else "false",
             0x0E: lambda: b[pos:pos + size].hex().upper(),
             0x0F: lambda: _guid(b[pos:pos + 16]),

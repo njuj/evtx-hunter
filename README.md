@@ -76,6 +76,13 @@ The first run of that comparison found 47,000 differences. Each one taught somet
 - **Strings end at the first NUL**, as in C. `wmiprvse.exe\0-Embedding` renders as `wmiprvse.exe`.
 - **FILETIME is printed to 100 ns** (7 decimal places), and zero is the 1601 epoch, not empty.
 - **GUID values in event data are lower case**, unlike most GUID displays.
+- **Real numbers are C's `%.15g` (REAL64) or `%.7g` (REAL32) with a three-digit exponent** (`1e+015`), infinity
+  and NaN as `1.#INF`, `1.#QNAN`, `-1.#IND` and `1.#SNAN`, and **SYSTEMTIME is printed to 100 ns** like FILETIME.
+  Found in phase 4 on 4 of 122 exported logs of one Windows 11 machine (1,090 values: `0` was read as `0.0`,
+  `0.0160000007599592` as `0.01600000075995922`, `...25.9400000Z` as `...25.940Z`). A SYSTEMTIME Windows cannot
+  convert (month 13, a year past 9999) keeps its own fields here; Windows prints the 1601 epoch or the year modulo
+  10000. Arrays of reals or SYSTEMTIMEs (none seen in a real log) still print as one hex value; Windows prints one
+  value per item.
 
 The CI runs the same comparison on GitHub's `windows-latest` runners, against logs produced by the test suite's own writer **and** against the runner's real System log.
 
