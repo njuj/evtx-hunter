@@ -6,6 +6,12 @@
 - Findings carry `record_offsets` (file offset of each evidence record, aligned with `record_ids`) and
   `time_source` (`event_time`, `record_written` or `mixed`). JSON and CSV gain the two fields; nothing is renamed.
 
+### Detection
+- `time-mismatch` (medium): a record whose event time and header write time differ by more than 2 s (none on
+  74,141 real records). The log is no longer `intact`; ids in JSON `time_mismatches`.
+- Per log, `backward_steps` and `largest_backward_steps`: write times that go back in record-id order. Counted,
+  not alerted on: a normal System log had 479.
+
 ## 0.3.1
 
 ### Output

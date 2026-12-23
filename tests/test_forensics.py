@@ -4,6 +4,7 @@ written by tests/evtxwriter.py."""
 import shutil
 import struct
 import tempfile
+import zlib
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -66,6 +67,55 @@ class Evidence(TempDir):
         e = build_event([], [], 7, T0)
         self.assertEqual((e.time, e.time_source), (T0, "record_written"))
         self.assertIsNone(build_event([], [], 7, None).time_source)
+
+
+def records(raw: bytes) -> list[int]:
+    return [m for m in range(0x1200, len(raw), 8) if raw[m:m + 4] == b"**\0\0"]
+
+
+def recrc(b: bytearray, chunk: int = 0x1000) -> None:
+    """Recompute a chunk's checksums the way a careful tamperer would."""
+    free = struct.unpack_from("<I", b, chunk + 0x30)[0]
+    struct.pack_into("<I", b, chunk + 0x34, zlib.crc32(bytes(b[chunk + 0x200:chunk + free])) & 0xFFFFFFFF)
+    struct.pack_into("<I", b, chunk + 0x7C, zlib.crc32(bytes(b[chunk:chunk + 0x78] + b[chunk + 0x80:chunk + 0x200]))
+                     & 0xFFFFFFFF)
+
+
+class Time(TempDir):
+    def test_time_steps_backwards_are_counted_in_record_id_order(self):
+        times = [0, 10, 20, 5, 30, 31, 3600 * 5, 40]               # two steps back: 20 -> 5, 5h -> 40s
+        path = self.write([Ev(i + 1, T0 + timedelta(seconds=t), 4624, data={"TargetUserName": "u"})
+                           for i, t in enumerate(times)])
+        _, stats = hunt([path], load_builtin())
+        st = stats[0]
+        self.assertEqual(st.backward_steps, 2)
+        self.assertEqual(st.largest_backward_steps, [(7, 8, 3600 * 5 - 40), (3, 4, 15)])
+        self.assertTrue(st.intact)                                # normal on real machines: not an integrity problem
+
+    def test_an_event_time_that_differs_from_the_record_header_is_reported(self):
+        path = self.write([Ev(i, T0 + timedelta(seconds=i), 4624, data={"TargetUserName": "u"}) for i in range(1, 6)])
+        b = bytearray(path.read_bytes())
+        rec = records(b)[2]                                       # record 3: move its header time back one hour
+        ft = struct.unpack_from("<Q", b, rec + 16)[0]
+        struct.pack_into("<Q", b, rec + 16, ft - 3600 * 10_000_000)
+        recrc(b)
+        path.write_bytes(bytes(b))
+        findings, stats = hunt([path], load_builtin())
+        self.assertEqual(stats[0].time_mismatches, [3])
+        self.assertFalse(stats[0].intact)
+        f = next(f for f in findings if f.rule_id == "time-mismatch")
+        self.assertEqual((f.level, f.record_ids), ("medium", [3]))
+        self.assertEqual(stats[0].bad_checksums, [])              # the checksums were forged: this check still sees it
+
+    def test_forwarded_events_keep_the_source_machine_time(self):
+        path = self.write([Ev(i, T0, 4624, channel="ForwardedEvents", data={"TargetUserName": "u"})
+                           for i in range(1, 4)], name="ForwardedEvents.evtx")
+        b = bytearray(path.read_bytes())
+        struct.pack_into("<Q", b, records(b)[1] + 16, 0x01DD000000000000)
+        recrc(b)
+        path.write_bytes(bytes(b))
+        _, stats = hunt([path], load_builtin())
+        self.assertEqual(stats[0].time_mismatches, [])
 
 
 if __name__ == "__main__":

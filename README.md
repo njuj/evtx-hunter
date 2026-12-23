@@ -172,6 +172,21 @@ Conditions in `where` are ANDed and the values in a list are ORed. Operators are
 
 Rules for AMSI-bypass and credential-tool strings are written with character classes (`amsi[u]tils`), so the rule file never contains the literal strings antivirus engines quarantine.
 
+## Time
+
+All times are UTC. Each record has two: the event's `System/TimeCreated/@SystemTime`, which evtx-hunter uses as
+the event time, and the write time in the record header. Windows writes the same value to both (no difference on
+74,141 real records from one Windows 11 machine's System, Application, PowerShell and WMI-Activity logs), so a
+record where they are more than 2 seconds apart is listed in `time_mismatches` and reported as the `medium` finding
+`time-mismatch`: an edited event time, or a log written by some other tool. `ForwardedEvents` is skipped, since
+collected events keep the source machine's time.
+
+Record ids only go up, but times can step backwards: an event logged late, or the clock corrected at boot. The
+same machine's System log had 479 such steps, the largest 18 hours. So they are counted, not alerted on: per log,
+`backward_steps` and `largest_backward_steps` (record id before, record id, seconds) in JSON, taken in record-id
+order because a wrapped log's chunks are not in time order. Check a large step against Security event 4616
+(system time changed).
+
 ## How sure is it
 
 A finding says which rule fired (`rule_id`), the ATT&CK ids, the record it came from and, in JSON and CSV, `record_ids`: every record behind a folded or correlated finding, up to 100. A brute-force finding lists each failed logon, a new-admin finding the account creation and the group change. A single-event finding also has `record_offsets`: the file offset of each of those records (the `**` record signature), in the same order, so the bytes can be found again with a hex editor; a correlation or log-integrity finding leaves it empty. `time_source` says what `time` is: `event_time` (the event's `System/TimeCreated/@SystemTime`), `record_written` (the record header's write time, used only when the event has no SystemTime), or `mixed` for a folded finding whose events differ.

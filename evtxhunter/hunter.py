@@ -26,11 +26,14 @@ class LogStats:
     recovered: list[int] = field(default_factory=list)             # hidden records we brought back
     incomplete: list[str] = field(default_factory=list)            # parts skipped at a work limit
     error: str | None = None
+    backward_steps: int = 0                                         # write time earlier than the record before
+    largest_backward_steps: list[tuple[int, int, float]] = field(default_factory=list)  # (id before, id, seconds)
+    time_mismatches: list[int] = field(default_factory=list)        # ids whose event time != record write time
 
     @property
     def intact(self) -> bool:
         return not (self.bad_checksums or self.missing or self.recovered or self.errors or self.error
-                    or self.incomplete)
+                    or self.incomplete or self.time_mismatches)
 
 
 def missing_ranges(ids: list[int]) -> list[tuple[int, int]]:
@@ -38,6 +41,23 @@ def missing_ranges(ids: list[int]) -> list[tuple[int, int]]:
     log drops its *oldest* records, so a hole in the middle means records were removed."""
     ids = sorted(set(ids))
     return [(a + 1, b - 1) for a, b in zip(ids, ids[1:]) if b - a > 1]
+
+
+# The event log service copies the event's SystemTime into the record header: on 74,000 real records
+# (System, Application, PowerShell, WMI-Activity) the two never differed. Collected events carry the source
+# machine's time, so the check skips ForwardedEvents.
+MISMATCH_SECONDS = 2
+
+
+def time_order(written: list[tuple[int, datetime]]) -> tuple[int, list[tuple[int, int, float]]]:
+    """Backward steps in write time, taken in record-id order (a wrapped log's chunks are not in time order).
+    Normal on a real machine: clock corrections at boot and events logged late make hundreds of them."""
+    steps = []
+    ordered = sorted(written)
+    for (a, ta), (b, tb) in zip(ordered, ordered[1:]):
+        if tb < ta:
+            steps.append((a, b, round((ta - tb).total_seconds(), 3)))
+    return len(steps), sorted(steps, key=lambda x: -x[2])[:3]
 
 
 def aggregate(findings: list[Finding]) -> list[Finding]:
@@ -73,11 +93,17 @@ def hunt(paths: list[Path], rules: list[Rule], settings: Settings | None = None,
         info = FileInfo(str(path))
         ids: list[int] = []
         times: dict[int, datetime] = {}
+        written: list[tuple[int, datetime]] = []
         source = path.name
         try:
             for event in read_events(str(path), info):
                 ids.append(event.record_id)               # hidden ones too: they explain their own gap
                 source = f"{path.name} (recovered)" if event.recovered else path.name
+                if event.written:
+                    written.append((event.record_id, event.written))
+                    if (event.time_source == "event_time" and event.channel != "ForwardedEvents"
+                            and abs((event.written - event.time).total_seconds()) > MISMATCH_SECONDS):
+                        st.time_mismatches.append(event.record_id)
                 if event.time:
                     times[event.record_id] = event.time
                     st.first = min(st.first, event.time) if st.first else event.time
@@ -97,6 +123,7 @@ def hunt(paths: list[Path], rules: list[Rule], settings: Settings | None = None,
         st.dirty, st.bad_checksums, st.recovered = info.dirty, info.bad_checksums, sorted(info.recovered)
         st.incomplete = info.incomplete
         st.missing = missing_ranges(ids)
+        st.backward_steps, st.largest_backward_steps = time_order(written)
         findings += _integrity_findings(st, path.name, times)
 
     findings += correlator.run()
@@ -136,6 +163,15 @@ def _integrity_findings(st: LogStats, source: str, times: dict[int, datetime]) -
         out.append(Finding(when, "high", "Event records missing from the middle of the log", "record-gap",
                            ("T1070",), "", f"{total} record{'s' if total != 1 else ''} removed: ids {shown}"
                            + (" ..." if len(st.missing) > 5 else ""), source))
+    if st.time_mismatches:
+        n = len(st.time_mismatches)
+        out.append(Finding(times.get(st.time_mismatches[0]), "medium",
+                           "Event time differs from the record's write time", "time-mismatch", ("T1070",), "",
+                           f"{n} record{'s' if n != 1 else ''} whose System/TimeCreated is more than "
+                           f"{MISMATCH_SECONDS}s from the time in the record header (Windows writes the same time "
+                           f"to both; an edited event time, or a log built by another tool): ids "
+                           f"{_ranges(sorted(st.time_mismatches))}", source,
+                           record_ids=sorted(st.time_mismatches)[:MAX_EVIDENCE]))
     if st.bad_checksums:
         out.append(Finding(None, "medium", "Log integrity checksum mismatch", "checksum-mismatch", ("T1070",), "",
                            f"{', '.join(st.bad_checksums[:5])} (edited or corrupted after it was written)",
