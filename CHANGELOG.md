@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Docs
+- README: "Time fields in regtrace and evtx-hunter", the same note in both tools, saying what every time field
+  in the JSON is (event, last-write, file-modified) so the two can share one timeline.
+
 ### Output
 - Findings carry `record_offsets` (file offset of each evidence record, aligned with `record_ids`) and
   `time_source` (`event_time`, `record_written` or `mixed`). JSON and CSV gain the two fields; nothing is renamed.

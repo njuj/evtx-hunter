@@ -189,6 +189,34 @@ same machine's System log had 479 such steps, the largest 18 hours. So they are 
 order because a wrapped log's chunks are not in time order. Check a large step against Security event 4616
 (system time changed).
 
+## Time fields in regtrace and evtx-hunter
+
+regtrace and evtx-hunter carry this same note, so a tool that joins their output (nexus, for one) can put each
+time on one timeline without guessing what it is. Every time is UTC, ISO 8601 with `+00:00`: regtrace gives whole
+seconds, evtx-hunter keeps the event's microseconds.
+
+| Tool | JSON field | What the time is | Kind |
+| --- | --- | --- | --- |
+| regtrace | finding `time`, `time_source` `key_last_write` | when anything in that key last changed, not necessarily the reported value | last-write |
+| regtrace | finding `time`, `time_source` `last_run` | UserAssist or BAM: the last run Windows kept (earlier runs are gone) | event |
+| regtrace | finding `time`, `time_source` `file_modified` | ShimCache: the file's last-modified time as cached, not a run time | file-modified |
+| regtrace | finding `time`, `time_source` `device_first_install` | USB device property 0064: first install | event |
+| regtrace | finding `time`, `time_source` `task_created` | scheduled task: creation time in TaskCache `DynamicInfo` | event |
+| regtrace | finding `key_last_written` | the finding's key last-write time, whatever `time` is | last-write |
+| regtrace | finding `data`: `created`, `last_run` (tasks), `first_install`, `last_arrival`, `last_removal` (USB) | the same meanings, the other times of that item | event |
+| regtrace | finding `data.registration_date_text` | a task's `Date` value: text its author wrote, kept as text, never used as a time | none |
+| regtrace | hive `last_written`; `timeline[].time` | the hive header's last write; each key's last-write time | last-write |
+| evtx-hunter | finding `time`, `time_source` `event_time` | the event's `System/TimeCreated/@SystemTime` | event |
+| evtx-hunter | finding `time`, `time_source` `record_written` | the record header's write time, used only when the event has no SystemTime | event |
+| evtx-hunter | finding `time_source` `mixed` | a folded finding whose events had different sources | event |
+| evtx-hunter | finding `last_time` | the latest event of a folded or correlated finding (`time` is the earliest) | event |
+| evtx-hunter | log `first`, `last` | the earliest and latest event time in the log | event |
+| evtx-hunter | log `largest_backward_steps` | seconds a write time went back, with the record ids before and after | duration |
+
+A finding with no time has `time` and `time_source` null: a deleted registry value, or a log-integrity finding
+about a whole file. A last-write time is an upper bound: the change happened at or before it, and any later change
+to the same key moves it. A `file_modified` time can come from the file's own metadata and can be forged with it.
+
 ## How sure is it
 
 A finding says which rule fired (`rule_id`), the ATT&CK ids, the record it came from and, in JSON and CSV, `record_ids`: every record behind a folded or correlated finding, up to 100. A brute-force finding lists each failed logon, a new-admin finding the account creation and the group change. A single-event finding also has `record_offsets`: the file offset of each of those records (the `**` record signature), in the same order, so the bytes can be found again with a hex editor; a correlation or log-integrity finding leaves it empty. `time_source` says what `time` is: `event_time` (the event's `System/TimeCreated/@SystemTime`), `record_written` (the record header's write time, used only when the event has no SystemTime), or `mixed` for a folded finding whose events differ.
