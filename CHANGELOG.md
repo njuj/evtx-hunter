@@ -22,6 +22,11 @@
   when the suspicious one fires, so `service-installed-security` now skips 4697 events that
   `service-suspicious-security` reports.
 
+### Script blocks
+- PowerShell 4104 events split over several parts are joined by `ScriptBlockId` once all parts are read and
+  matched again; sets with parts missing are listed in `incomplete_script_blocks` and reported as
+  `scriptblock-incomplete` (low).
+
 ### Review fixes
 - A finding folded across logs listed offsets without saying which log each was in; `record_files` now names it,
   aligned with `record_offsets` (CSV joins it with `;`).

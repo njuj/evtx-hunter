@@ -188,7 +188,7 @@ def _stats_dict(s: LogStats) -> dict:
             "missing_record_ranges": s.missing, "recovered_record_ids": s.recovered, "intact": s.intact,
             "error": s.error, "incomplete": s.incomplete, "backward_steps": s.backward_steps,
             "largest_backward_steps": s.largest_backward_steps, "time_mismatches": s.time_mismatches[:100],
-            "truncated": s.truncated}
+            "truncated": s.truncated, "incomplete_script_blocks": s.incomplete_script_blocks}
 
 
 def main(argv: list[str] | None = None) -> int:

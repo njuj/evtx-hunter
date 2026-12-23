@@ -7,7 +7,7 @@ from datetime import datetime
 from pathlib import Path
 
 from .correlate import Correlator, Settings
-from .evtx import FileInfo, ParseError, read_events
+from .evtx import Event, FileInfo, ParseError, read_events
 from .findings import MAX_EVIDENCE, Finding
 from .rules import Rule, rank
 
@@ -30,6 +30,7 @@ class LogStats:
     largest_backward_steps: list[tuple[int, int, float]] = field(default_factory=list)  # (id before, id, seconds)
     time_mismatches: list[int] = field(default_factory=list)        # ids whose event time != record write time
     truncated: list[str] = field(default_factory=list)              # the file ends before its structures do
+    incomplete_script_blocks: list[dict] = field(default_factory=list)  # 4104 sets with parts missing
 
     @property
     def intact(self) -> bool:
@@ -60,6 +61,62 @@ def time_order(written: list[tuple[int, datetime]]) -> tuple[int, list[tuple[int
         if tb < ta:
             steps.append((a, b, round((ta - tb).total_seconds(), 3)))
     return len(steps), sorted(steps, key=lambda x: -x[2])[:3]
+
+
+PS_CHANNEL = "microsoft-windows-powershell/operational"
+MAX_BLOCK_CHARS = 16 * 1024 * 1024        # one reassembled script; real split blocks are tens of KB per part
+
+
+class ScriptBlocks:
+    """PowerShell splits a long script block over several 4104 events (MessageNumber of MessageTotal, one
+    ScriptBlockId). Each part is matched on its own as it is read; once every part is in, the joined text is
+    matched again, so a string cut at a part boundary is still found. Sets still open at the end of the log
+    are reported as incomplete: parts lost to rollover, deletion or a time window."""
+
+    def __init__(self):
+        self.open: dict[tuple, dict] = {}
+        self.incomplete: list[dict] = []
+
+    def add(self, event, matched: set) -> object | None:
+        """Record one part; return the joined Event when this part completes its set."""
+        if event.event_id != 4104 or event.channel.lower() != PS_CHANNEL:
+            return None
+        try:
+            num, total = int(event.get("MessageNumber")), int(event.get("MessageTotal"))
+        except ValueError:
+            return None
+        if total < 2 or not 1 <= num <= total or total > 100_000:
+            return None
+        key = (event.computer, event.get("ScriptBlockId"))
+        block = self.open.setdefault(key, {"total": total, "parts": {}, "matched": set(), "chars": 0, "dropped": False})
+        if block["dropped"] or block["total"] != total or num in block["parts"]:
+            return None
+        text = event.get("ScriptBlockText")
+        block["chars"] += len(text)
+        if block["chars"] > MAX_BLOCK_CHARS:                # shortcut: such a block is only matched part by part
+            block["dropped"] = True
+            block["parts"].clear()
+            return None
+        block["parts"][num] = (text, event)
+        block["matched"] |= matched
+        if len(block["parts"]) < total:
+            return None
+        del self.open[key]
+        parts = [block["parts"][i] for i in range(1, total + 1)]
+        first = parts[0][1]
+        joined = Event(first.record_id, 4104, first.provider, first.channel, first.computer, first.time,
+                       data={**first.data, "ScriptBlockText": "".join(t for t, _ in parts)},
+                       time_source=first.time_source)
+        joined.parts = [e for _, e in parts]
+        joined.already = block["matched"]
+        return joined
+
+    def finish(self) -> list[dict]:
+        out = [{"script_block_id": k[1], "computer": k[0], "parts_read": sorted(b["parts"]), "parts_total": b["total"],
+                "record_ids": sorted(e.record_id for _, e in b["parts"].values()),
+                "too_large": b["dropped"]} for k, b in self.open.items()]
+        self.open = {}
+        return out
 
 
 def aggregate(findings: list[Finding]) -> list[Finding]:
@@ -98,6 +155,7 @@ def hunt(paths: list[Path], rules: list[Rule], settings: Settings | None = None,
         times: dict[int, datetime] = {}
         written: list[tuple[int, datetime]] = []
         forwarded = True
+        blocks = ScriptBlocks()
         source = path.name
         try:
             for event in read_events(str(path), info):
@@ -115,13 +173,25 @@ def hunt(paths: list[Path], rules: list[Rule], settings: Settings | None = None,
                     st.last = max(st.last, event.time) if st.last else event.time
                 if event.time and ((since and event.time < since) or (until and event.time > until)):
                     continue
+                matched = set()
                 for rule in rules:
                     if rule.matches(event):
+                        matched.add(rule.id)
                         findings.append(Finding(event.time, rule.level, rule.title, rule.id, rule.mitre,
                                                 event.computer, rule.summary(event), source, event.record_id,
                                                 event.event_id, record_offsets=[event.offset],
                                                 record_files=[str(path)],
                                                 time_source=event.time_source))
+                joined = blocks.add(event, matched)
+                for rule in rules if joined else []:
+                    if rule.id not in joined.already and rule.matches(joined):   # found only across parts
+                        findings.append(Finding(joined.time, rule.level, rule.title, rule.id, rule.mitre,
+                                                joined.computer, rule.summary(joined) + f" · reassembled from "
+                                                f"{len(joined.parts)} parts", source, joined.record_id, 4104,
+                                                record_ids=[e.record_id for e in joined.parts],
+                                                record_offsets=[e.offset for e in joined.parts],
+                                                record_files=[str(path)] * len(joined.parts),
+                                                time_source=joined.time_source))
                 correlator.feed(event, source)
         except (ParseError, OSError) as e:
             st.error = str(e)
@@ -133,6 +203,7 @@ def hunt(paths: list[Path], rules: list[Rule], settings: Settings | None = None,
                                 f"{max(ids)}: records {max(ids) + 1}-{info.next_record_id - 1} are missing from the end")
         if forwarded and ids:
             st.time_mismatches = []
+        st.incomplete_script_blocks = blocks.finish()
         st.missing = missing_ranges(ids)
         st.backward_steps, st.largest_backward_steps = time_order(written)
         findings += _integrity_findings(st, path.name, times)
@@ -187,6 +258,16 @@ def _integrity_findings(st: LogStats, source: str, times: dict[int, datetime]) -
         out.append(Finding(None, "medium", "Log integrity checksum mismatch", "checksum-mismatch", ("T1070",), "",
                            f"{', '.join(st.bad_checksums[:5])} (edited or corrupted after it was written)",
                            source))
+    if st.incomplete_script_blocks:
+        n = len(st.incomplete_script_blocks)
+        shown = "; ".join(f"{b['script_block_id']}: parts {','.join(map(str, b['parts_read'])) or 'none kept'} of "
+                          f"{b['parts_total']}" + (" (too large to join)" if b["too_large"] else "")
+                          for b in st.incomplete_script_blocks[:3])
+        out.append(Finding(None, "low", "PowerShell script block logged in parts, some missing", "scriptblock-incomplete",
+                           ("T1059.001",), "", f"{n} script block{'s' if n != 1 else ''} not complete in this log "
+                           f"(rollover, deleted records or a time window), so only the parts were matched: {shown}"
+                           + (" ..." if n > 3 else ""), source,
+                           record_ids=[i for b in st.incomplete_script_blocks for i in b["record_ids"]][:MAX_EVIDENCE]))
     if st.truncated:
         out.append(Finding(None, "medium", "Log file is truncated: the events at its end are missing", "log-truncated",
                            (), "", "; ".join(st.truncated[:3]) + " (an interrupted copy or a cut file; what was there "
