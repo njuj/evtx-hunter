@@ -166,6 +166,7 @@ class _Chunk:
         self.depth = 0
         self.budget = Budget()
         self.work = CHUNK_WORK                                   # left for the whole chunk
+        self.last_record = 0                                     # offset of the last record walked
 
     def _nest(self, delta: int) -> None:
         self.depth += delta
@@ -239,6 +240,8 @@ class _Chunk:
                 break
             node, pos = self._content(pos, end)
             nodes.append(node)
+        if not nodes:                                            # every event template holds at least <Event>
+            raise ParseError(f"empty template at 0x{off:x}")
         return nodes
 
     def _values(self, pos: int, end: int) -> tuple[list, int]:
@@ -586,6 +589,19 @@ def _check_chunk(buf: bytes, index: int, info: FileInfo) -> None:
         info.bad_checksums.append(f"chunk {index} free-space offset")
 
 
+def _check_walk(buf: bytes, index: int, info: FileInfo, before: tuple, last_record: int) -> None:
+    """The chunk header's record numbers and last-record offset against the records walked. Windows numbers a
+    chunk's records contiguously and refuses a chunk whose numbers do not count the records it walks; records
+    zeroed or cut out with the checksums recomputed leave the numbers behind."""
+    first, last = _u64(buf, 0x08)[0], _u64(buf, 0x10)[0]
+    walked = info.records + info.errors - before[0] - before[1]
+    hidden = len(info.recovered) - before[2]
+    if last - first + 1 not in (walked, walked + hidden):       # a tool that hides records may or may not renumber
+        info.bad_checksums.append(f"chunk {index} record count")
+    if walked and _u32(buf, 0x2C)[0] != last_record:
+        info.bad_checksums.append(f"chunk {index} last-record offset")
+
+
 def read_events(path: str, info: FileInfo | None = None):
     """Yield every Event in the file. Unreadable records are counted in info.errors, never fatal."""
     info = info if info is not None else FileInfo(path)
@@ -611,14 +627,19 @@ def read_events(path: str, info: FileInfo | None = None):
                                           + (" and part of one more" if buf.strip(b"\0") else ""))
                 break
             if buf[:8] != CHUNK_MAGIC:                           # unused, zero-filled chunk
+                if index < listed or buf.strip(b"\0"):          # ...unless the header lists it, or it holds data
+                    info.bad_checksums.append(f"chunk {index} signature")
                 index += 1
                 continue
             info.chunks += 1
             _check_chunk(buf, index, info)
             chunk = _Chunk(buf, FILE_HEADER_SIZE + index * CHUNK_SIZE)
+            before = (info.records, info.errors, len(info.recovered))
             yield from _chunk_events(chunk, info)
             if chunk.work <= 0:
                 info.incomplete.append(f"chunk {index}: work limit reached, the rest of the chunk was not read")
+            else:
+                _check_walk(buf, index, info, before, chunk.last_record)
             index += 1
 
 
@@ -660,6 +681,7 @@ def _chunk_events(chunk: _Chunk, info: FileInfo):
             info.errors += 1                                     # damaged header: resume at the next intact record
             pos = next((k for k in range(pos + 8 - pos % 8, free - 0x1B, 8) if _record_at(buf, k, free)), free)
             continue
+        chunk.last_record = pos
         try:
             event, end = _parse_record(chunk, pos, size)
         except _RECORD_ERRORS:

@@ -300,6 +300,43 @@ class RecordWalk(TempDir):
         self.assertEqual(st.bad_checksums, ["chunk 0 free-space offset"])
         self.assertIn("checksum-mismatch", rules)
 
+    def test_a_chunk_header_that_does_not_count_its_records_is_reported(self):
+        # before, each of these read as an intact log: no checksum, gap or unreadable record showed the edit
+        def wiped_newest(b):                                             # the newest records zeroed, checksums redone
+            b[self.records[3]:self.records[-1] + 0x400] = bytes(self.records[-1] + 0x400 - self.records[3])
+
+        def numbers_reversed(b):
+            struct.pack_into("<QQ", b, 0x1000 + 8, 10, 1)
+
+        def last_record_moved(b):
+            struct.pack_into("<I", b, 0x1000 + 0x2C, self.records[4] - 0x1000)
+        for edit, events, problems in ((wiped_newest, 3, ["chunk 0 record count", "chunk 0 last-record offset"]),
+                                       (numbers_reversed, 10, ["chunk 0 record count"]),
+                                       (last_record_moved, 10, ["chunk 0 last-record offset"])):
+            with self.subTest(edit.__name__):
+                rules, st = self.forge(edit)
+                self.assertEqual(st.events, events)
+                self.assertEqual(st.bad_checksums, problems)
+                self.assertFalse(st.intact)
+                self.assertIn("checksum-mismatch", rules)
+
+    def test_a_chunk_without_its_signature_is_reported(self):
+        # before, a listed chunk whose signature was damaged was skipped as unused: 0 events, "intact"
+        b = bytearray(self.raw)
+        b[0x1000:0x1008] = b"ElfChnX\0"
+        path = self.dir / "sig.evtx"
+        path.write_bytes(bytes(b))
+        _, stats = hunt([path], load_builtin())
+        self.assertEqual((stats[0].events, stats[0].bad_checksums), (0, ["chunk 0 signature"]))
+        self.assertFalse(stats[0].intact)
+
+    def test_a_record_whose_template_is_empty_is_unreadable(self):
+        # before, a template offset pointing at the chunk header gave an "event" with no fields, counted as read
+        def template_at_chunk_start(b):
+            struct.pack_into("<I", b, self.records[1] + 0x18 + 4 + 6, 0)
+        _, st = self.forge(template_at_chunk_start)
+        self.assertEqual((st.events, st.errors), (9, 1))
+
     def test_zero_fill_after_the_last_record_is_not_an_error(self):
         def stale_free(b):                                               # a log copied while in use
             free = struct.unpack_from("<I", b, 0x1000 + 0x30)[0]

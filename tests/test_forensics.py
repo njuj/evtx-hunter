@@ -423,11 +423,12 @@ class Damaged(TempDir):
     def test_bad_chunk_checksums(self):
         path = self.big_log()
         b = bytearray(path.read_bytes())
-        b[0x1000 + 0x10] ^= 0xFF                                  # chunk 0 header: first record number
+        b[0x1000 + 0x10] ^= 0xFF                                  # chunk 0 header: last record number
         b[0x11000 + 0x400] ^= 0xFF                                # chunk 1 records
         path.write_bytes(bytes(b))
         findings, stats = hunt([path], load_builtin())
-        self.assertEqual(stats[0].bad_checksums, ["chunk 0 header", "chunk 1 records"])
+        # the damaged number no longer counts the chunk's records either
+        self.assertEqual(stats[0].bad_checksums, ["chunk 0 header", "chunk 0 record count", "chunk 1 records"])
         self.assertIn("checksum-mismatch", {f.rule_id for f in findings})
         self.assertGreater(stats[0].events, 400)                  # the rest is still read
 

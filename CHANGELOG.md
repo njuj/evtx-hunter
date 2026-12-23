@@ -8,6 +8,12 @@
   the input, raw on stderr.
 
 ### Parser
+- A chunk whose header does not count the records walked, whose last-record offset is not the last record walked, or
+  that lacks its signature while the file header lists it (or it holds data) is now an integrity problem
+  (`bad_checksums`: `chunk N record count`, `chunk N last-record offset`, `chunk N signature`; the log is not
+  `intact`). Before, the newest records of a chunk zeroed with both checksums recomputed, or a damaged chunk
+  signature, read as an intact log. A record whose template is empty is unreadable; it read as an event with no
+  fields. None of the checks fires on 122 real exported logs (262,519 records) or SigmaHQ's 474 regression logs.
 - REAL32 and REAL64 values print as Windows prints them (`%.7g` / `%.15g`, three-digit exponent, `1.#INF`,
   `1.#QNAN`, `-1.#IND`, `1.#SNAN`) and SYSTEMTIME values to 100 ns (`.9400000Z`), as FILETIME already was.
   Before, `0` read as `0.0`, `0.0160000007599592` as `0.01600000075995922` and `...25.9400000Z` as `...25.940Z`:
