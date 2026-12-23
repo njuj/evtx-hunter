@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Script block reassembly
+- At most 64 M characters of unjoined 4104 parts are kept per log; a set past that is matched part by part and
+  reported with `too_large`, as a set over 16 M characters already was.
+- A part seen again after its set was joined (a recovered copy) no longer opens a set that is reported incomplete.
+- Parts without a `ScriptBlockId` are matched on their own and never joined.
+
 ### Memory
 - Rule hits are folded as they are found, and per-record ids and times are kept as 8-byte integers: a 300 MB
   log went from a 764 MB to a 531 MB peak working set. Output is byte-identical.

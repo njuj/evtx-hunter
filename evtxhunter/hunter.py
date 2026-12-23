@@ -74,6 +74,7 @@ def time_order(ids: array, written: array) -> tuple[int, list[tuple[int, int, fl
 
 PS_CHANNEL = "microsoft-windows-powershell/operational"
 MAX_BLOCK_CHARS = 16 * 1024 * 1024        # one reassembled script; real split blocks are tens of KB per part
+MAX_LOG_CHARS = 64 * 1024 * 1024          # all sets open at once in one log: a crafted log can open thousands
 
 
 class ScriptBlocks:
@@ -85,6 +86,8 @@ class ScriptBlocks:
     def __init__(self):
         self.open: dict[tuple, dict] = {}
         self.incomplete: list[dict] = []
+        self.done: set[tuple] = set()          # a part seen again after its set was joined (a recovered copy)
+        self.kept = 0                          # characters held over all open sets
 
     def add(self, event, matched: set) -> object | None:
         """Record one part; return the joined Event when this part completes its set."""
@@ -96,14 +99,20 @@ class ScriptBlocks:
             return None
         if total < 2 or not 1 <= num <= total or total > 100_000:
             return None
+        if not str(event.get("ScriptBlockId") or "").strip():   # without an id, parts of different scripts would mix
+            return None
         key = (event.computer, event.get("ScriptBlockId"))
+        if key in self.done:
+            return None
         block = self.open.setdefault(key, {"total": total, "parts": {}, "matched": set(), "chars": 0, "dropped": False})
         if block["dropped"] or block["total"] != total or num in block["parts"]:
             return None
         text = event.get("ScriptBlockText")
         block["chars"] += len(text)
-        if block["chars"] > MAX_BLOCK_CHARS:                # shortcut: such a block is only matched part by part
+        self.kept += len(text)
+        if block["chars"] > MAX_BLOCK_CHARS or self.kept > MAX_LOG_CHARS:  # shortcut: then only matched part by part
             block["dropped"] = True
+            self.kept -= block["chars"]
             block["parts"].clear()
             return None
         block["parts"][num] = (text, event)
@@ -111,6 +120,8 @@ class ScriptBlocks:
         if len(block["parts"]) < total:
             return None
         del self.open[key]
+        self.done.add(key)
+        self.kept -= block["chars"]
         parts = [block["parts"][i] for i in range(1, total + 1)]
         first = parts[0][1]
         joined = Event(first.record_id, 4104, first.provider, first.channel, first.computer, first.time,
