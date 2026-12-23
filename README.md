@@ -180,8 +180,10 @@ the event time, and the write time in the record header. Windows writes the same
 38,387, Application 32,069, Microsoft-Windows-PowerShell/Operational 2,336, Microsoft-Windows-WMI-Activity/Operational
 1,349), so a
 record where they are more than 2 seconds apart is listed in `time_mismatches` and reported as the `medium` finding
-`time-mismatch`: an edited event time, or a log written by some other tool. `ForwardedEvents` is skipped, since
-collected events keep the source machine's time.
+`time-mismatch`: an edited event time, or a log written by some other tool. Security and Sysmon logs, the ones a
+tamperer is most likely to edit, were not in that calibration (reading Security needs admin), so the false-positive
+rate there is unverified. A log whose every record is in `ForwardedEvents` is skipped, since collected events keep
+the source machine's time; this is decided per file, because one record's Channel is as easy to edit as its time.
 
 Record ids only go up, but times can step backwards: an event logged late, or the clock corrected at boot. The
 same machine's System log had 479 such steps, the largest 18 hours. So they are counted, not alerted on: per log,
@@ -219,7 +221,7 @@ to the same key moves it. A `file_modified` time can come from the file's own me
 
 ## How sure is it
 
-A finding says which rule fired (`rule_id`), the ATT&CK ids, the record it came from and, in JSON and CSV, `record_ids`: every record behind a folded or correlated finding, up to 100. A brute-force finding lists each failed logon, a new-admin finding the account creation and the group change. A single-event finding also has `record_offsets`: the file offset of each of those records (the `**` record signature), in the same order, so the bytes can be found again with a hex editor; a correlation or log-integrity finding leaves it empty. `time_source` says what `time` is: `event_time` (the event's `System/TimeCreated/@SystemTime`), `record_written` (the record header's write time, used only when the event has no SystemTime), or `mixed` for a folded finding whose events differ.
+A finding says which rule fired (`rule_id`), the ATT&CK ids, the record it came from and, in JSON and CSV, `record_ids`: every record behind a folded or correlated finding, up to 100. A brute-force finding lists each failed logon, a new-admin finding the account creation and the group change. A single-event finding also has `record_offsets`, the file offset of each of those records (the `**` record signature), and `record_files`, the log each one is in (a folded finding can span logs), so the bytes can be found again with a hex editor; a correlation or log-integrity finding leaves both empty. Both may be shorter than `record_ids`: pair them from the start. `time_source` says what `time` is: `event_time` (the event's `System/TimeCreated/@SystemTime`), `record_written` (the record header's write time, used only when the event has no SystemTime), or `mixed` for a folded finding whose events differ.
 
 The level belongs to the rule; it is not a score. A single-event rule says a field looked like something (a command line naming `certutil -urlcache`), not that it did harm, and keyword rules are only as specific as their words: management agents that launch encoded PowerShell trip the `medium` rule. A correlation says how many events over what span. `critical` marks what is rarely benign, such as hidden records, an LSASS dump, a brute force that succeeded or shadow copies being deleted.
 
@@ -241,9 +243,9 @@ Windows registers its own scheduled tasks as `%windir%\system32\rundll32.exe` on
 
   A unit is one XML node, value or attribute, or 64 characters of text; "measured" means SigmaHQ's 474 regression logs, the demo and 50,000 generated records. A record over its limit is counted as unreadable. A chunk over its limit is cut: the log is shown as *not fully analysed*, listed in JSON `incomplete`, and gets the `medium` finding `analysis-incomplete`. The most expensive chunk built for the tests takes 0.6 s; a normal one takes 13 ms. An embedded XML value is expanded once per record, however often a template names it.
 * **A damaged record header** is counted as unreadable and the walk resumes at the next intact record, so it no longer hides the rest of its chunk. A chunk whose free-space offset is out of range is reported as a checksum problem, because its records checksum cannot be checked.
-* **A truncated file** is read up to where it ends and listed in JSON `truncated` (file header cut short, a chunk cut short, or fewer chunks than the header lists); the log is not `intact` and gets the `medium` finding `log-truncated`. A dirty flag (a log copied while Windows had it open) is shown but is not a problem by itself; the flags sit outside the header checksum, so setting it does not break that checksum. The tests cut, flip and randomly damage synthetic logs, including both chunk checksums.
+* **A truncated file** is read up to where it ends and listed in JSON `truncated` (file header cut short, a chunk cut short, fewer chunks than the header lists, or a header next record id beyond the last record read, which also catches whole chunks cut off with the chunk count lowered to match). A dirty header can lag behind the records, which these checks tolerate; whether a live header can list more chunks than the file holds could not be checked (live logs need admin), so a dirty log's chunk-count message is a lead; the log is not `intact` and gets the `medium` finding `log-truncated`. A dirty flag (a log copied while Windows had it open) is shown but is not a problem by itself; the flags sit outside the header checksum, so setting it does not break that checksum. The tests cut, flip and randomly damage synthetic logs, including both chunk checksums.
 * **Terminal safety.** Event fields are written by whoever wrote the event. In the text report, control characters, bidi overrides and line breaks in them are escaped (`\x1b`, `\u202e`, `\x0a`), so a command line cannot retitle or clear the terminal, reverse a file name or add a fake finding line. JSON keeps the raw value (escaped by JSON itself). A CSV cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading `'`, so a spreadsheet does not run it as a formula.
-* **JSON** has `schema_version: 2`. The changes are additive: `incomplete`, `truncated`, `backward_steps`, `largest_backward_steps` and `time_mismatches` per log, `record_ids`, `record_offsets` and `time_source` per finding.
+* **JSON** has `schema_version: 2`. The changes are additive: `incomplete`, `truncated`, `backward_steps`, `largest_backward_steps` and `time_mismatches` per log, `record_ids`, `record_offsets`, `record_files` and `time_source` per finding.
 
 ## Layout
 

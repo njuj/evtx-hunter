@@ -22,6 +22,7 @@ class Finding:
     last_time: datetime | None = None
     record_ids: list = field(default_factory=list)   # the records behind it, up to MAX_EVIDENCE
     record_offsets: list = field(default_factory=list)  # file offsets of single-event evidence, same order
+    record_files: list = field(default_factory=list)    # the log file of each of those offsets, same order
     time_source: str | None = None                   # what `time` is: event_time, record_written
 
     def __post_init__(self):

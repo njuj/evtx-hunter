@@ -551,6 +551,7 @@ class FileInfo:
     recovered: list[int] = field(default_factory=list)  # ids of records found hidden inside other records
     incomplete: list[str] = field(default_factory=list)  # parts not read because a work limit was reached
     truncated: list[str] = field(default_factory=list)   # where the file ends before its own structures do
+    next_record_id: int = 0                              # from the file header; 0 if absent
 
 
 def _check_chunk(buf: bytes, index: int, info: FileInfo) -> None:
@@ -579,6 +580,7 @@ def read_events(path: str, info: FileInfo | None = None):
         if len(header) < FILE_HEADER_SIZE:
             info.truncated.append(f"file header cut short: {len(header)} of {FILE_HEADER_SIZE} bytes")
         listed = _u16(header, 0x2A)[0]                          # chunks in use, per the header
+        info.next_record_id = _u64(header, 0x18)[0]
         index = 0
         while True:
             buf = f.read(CHUNK_SIZE)

@@ -46,7 +46,8 @@ def missing_ranges(ids: list[int]) -> list[tuple[int, int]]:
 
 # The event log service copies the event's SystemTime into the record header: on 74,000 real records
 # (System, Application, PowerShell, WMI-Activity) the two never differed. Collected events carry the source
-# machine's time, so the check skips ForwardedEvents.
+# machine's time, so the check skips a log whose every record is in ForwardedEvents (decided per file: one
+# record's Channel is as easy to edit as its time).
 MISMATCH_SECONDS = 2
 
 
@@ -71,8 +72,9 @@ def aggregate(findings: list[Finding]) -> list[Finding]:
             continue
         m = merged[k]
         m.count += f.count
-        if len(m.record_offsets) == len(m.record_ids):             # offsets stay aligned with ids
+        if len(m.record_offsets) == len(m.record_ids):             # offsets and files stay aligned with ids
             m.record_offsets += f.record_offsets[:MAX_EVIDENCE - len(m.record_ids)]
+            m.record_files += f.record_files[:MAX_EVIDENCE - len(m.record_ids)]
         m.record_ids += f.record_ids[:MAX_EVIDENCE - len(m.record_ids)]
         if f.time_source != m.time_source:
             m.time_source = "mixed"
@@ -95,14 +97,16 @@ def hunt(paths: list[Path], rules: list[Rule], settings: Settings | None = None,
         ids: list[int] = []
         times: dict[int, datetime] = {}
         written: list[tuple[int, datetime]] = []
+        forwarded = True
         source = path.name
         try:
             for event in read_events(str(path), info):
                 ids.append(event.record_id)               # hidden ones too: they explain their own gap
+                forwarded = forwarded and event.channel == "ForwardedEvents"
                 source = f"{path.name} (recovered)" if event.recovered else path.name
                 if event.written:
                     written.append((event.record_id, event.written))
-                    if (event.time_source == "event_time" and event.channel != "ForwardedEvents"
+                    if (event.time_source == "event_time"
                             and abs((event.written - event.time).total_seconds()) > MISMATCH_SECONDS):
                         st.time_mismatches.append(event.record_id)
                 if event.time:
@@ -116,13 +120,19 @@ def hunt(paths: list[Path], rules: list[Rule], settings: Settings | None = None,
                         findings.append(Finding(event.time, rule.level, rule.title, rule.id, rule.mitre,
                                                 event.computer, rule.summary(event), source, event.record_id,
                                                 event.event_id, record_offsets=[event.offset],
+                                                record_files=[str(path)],
                                                 time_source=event.time_source))
                 correlator.feed(event, source)
         except (ParseError, OSError) as e:
             st.error = str(e)
         st.events, st.errors, st.chunks = info.records, info.errors, info.chunks
         st.dirty, st.bad_checksums, st.recovered = info.dirty, info.bad_checksums, sorted(info.recovered)
-        st.incomplete, st.truncated = info.incomplete, info.truncated
+        st.incomplete, st.truncated = info.incomplete, list(info.truncated)
+        if ids and info.next_record_id > max(ids) + 1:            # a stale (dirty) header only lags, never leads
+            st.truncated.append(f"the header's next record id is {info.next_record_id}, the last record read is "
+                                f"{max(ids)}: records {max(ids) + 1}-{info.next_record_id - 1} are missing from the end")
+        if forwarded and ids:
+            st.time_mismatches = []
         st.missing = missing_ranges(ids)
         st.backward_steps, st.largest_backward_steps = time_order(written)
         findings += _integrity_findings(st, path.name, times)

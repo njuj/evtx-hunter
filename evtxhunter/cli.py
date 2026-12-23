@@ -178,7 +178,7 @@ def _finding_dict(f) -> dict:
             "rule_id": f.rule_id, "mitre": list(f.mitre), "computer": f.computer, "summary": f.summary,
             "source": f.source, "record_id": f.record_id, "event_id": f.event_id, "count": f.count,
             "last_time": f.last_time.isoformat() if f.last_time else None, "record_ids": f.record_ids,
-            "record_offsets": f.record_offsets, "time_source": f.time_source}
+            "record_offsets": f.record_offsets, "record_files": f.record_files, "time_source": f.time_source}
 
 
 def _stats_dict(s: LogStats) -> dict:
@@ -230,6 +230,7 @@ def main(argv: list[str] | None = None) -> int:
                 row["mitre"] = " ".join(row["mitre"])
                 row["record_ids"] = " ".join(map(str, row["record_ids"]))
                 row["record_offsets"] = " ".join(map(str, row["record_offsets"]))
+                row["record_files"] = ";".join(row["record_files"])          # paths can hold spaces
                 writer.writerow({k: _cell(v) for k, v in row.items()})
     if args.json:
         print(json.dumps({"version": __version__, "schema_version": 2, "logs": [_stats_dict(s) for s in stats],

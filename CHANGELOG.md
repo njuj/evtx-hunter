@@ -22,6 +22,14 @@
   when the suspicious one fires, so `service-installed-security` now skips 4697 events that
   `service-suspicious-security` reports.
 
+### Review fixes
+- A finding folded across logs listed offsets without saying which log each was in; `record_files` now names it,
+  aligned with `record_offsets` (CSV joins it with `;`).
+- The ForwardedEvents exception to `time-mismatch` is decided per file (every record ForwardedEvents), not per
+  record, so editing one record's Channel no longer hides its edited time.
+- Records cut from the end with the header's chunk count lowered to match were not seen; the header's next record
+  id is now compared with the last record read.
+
 ### Damaged files
 - A truncated log was read silently: a file ending inside a chunk only showed up as a records checksum mismatch
   ("edited or corrupted"), and one ending inside a chunk header, or with fewer chunks than its header lists, showed
