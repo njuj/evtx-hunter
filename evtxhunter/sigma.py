@@ -31,6 +31,7 @@ from .rules import LEVELS, decode_powershell
 
 SYSMON = "microsoft-windows-sysmon/operational"
 PS_OP = "microsoft-windows-powershell/operational"
+PS7_OP = "powershellcore/operational"         # PowerShell 7: same 4104 template, per its manifest
 
 SERVICES = {
     "security": ["security"], "system": ["system"], "application": ["application"], "sysmon": [SYSMON],
@@ -509,7 +510,7 @@ def _targets(logsource: dict) -> list[Target]:
     if category in SYSMON_CATEGORIES:
         return [Target(frozenset([SYSMON]), frozenset(SYSMON_CATEGORIES[category]))]
     if category == "ps_script":
-        return [Target(frozenset([PS_OP]), frozenset([4104]))]
+        return [Target(frozenset([PS_OP, PS7_OP]), frozenset([4104]))]
     if category == "ps_module":
         return [Target(frozenset([PS_OP]), frozenset([4103]))]
     if category:

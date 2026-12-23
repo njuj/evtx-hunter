@@ -301,7 +301,7 @@ EVTXHUNTER_DIFF=1 python -m unittest discover -s tests -v   # + slow differentia
 - A scheduled task whose rundll32 argument is a bare DLL name (`x.dll,Entry`) counts as Windows' own form. A DLL with that name planted in the task's working folder would be loaded from there and reported only as *Scheduled task created*.
 - Correlations need the right audit policy: 4625 (failed logons), 4769 (Kerberos service tickets) and 4688 with command-line logging are off by default on many systems.
 - Only `.evtx` files. Live channels, `.evt` (XP era) and ETW are out of scope.
-- PowerShell 7 logs script blocks to `PowerShellCore/Operational`, which the PowerShell rules and the 4104 reassembly do not read: its event layout was not checked against a real PowerShell 7 log, so it is not assumed to match Windows PowerShell's. Split 4104 parts are joined only when they carry a `ScriptBlockId`, and a log keeps at most 64 M characters of unjoined parts at once (a set over that is matched part by part and reported as `too_large`).
+- PowerShell 7 logs script blocks (4104) to `PowerShellCore/Operational`. The six built-in 4104 rules, Sigma `ps_script` rules and the 4104 reassembly read it like `Microsoft-Windows-PowerShell/Operational`, because PowerShell 7's instrumentation manifest gives its 4104 the same fields in the same order; parts from the two channels are never joined. This was tested on synthetic events only: no real PowerShell 7 log was checked. Sigma `ps_module` (4103) and `service: powershell` still read Windows PowerShell's channel only. Split 4104 parts are joined only when they carry a `ScriptBlockId`, and a log keeps at most 64 M characters of unjoined parts at once (a set over that is matched part by part and reported as `too_large`).
 
 ---
 

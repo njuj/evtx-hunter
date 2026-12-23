@@ -1065,7 +1065,8 @@
         "T1105"
       ],
       "channels": [
-        "Microsoft-Windows-PowerShell/Operational"
+        "Microsoft-Windows-PowerShell/Operational",
+        "PowerShellCore/Operational"
       ],
       "event_ids": [
         4104
@@ -1099,7 +1100,8 @@
         "T1620"
       ],
       "channels": [
-        "Microsoft-Windows-PowerShell/Operational"
+        "Microsoft-Windows-PowerShell/Operational",
+        "PowerShellCore/Operational"
       ],
       "event_ids": [
         4104
@@ -1132,7 +1134,8 @@
         "T1562.001"
       ],
       "channels": [
-        "Microsoft-Windows-PowerShell/Operational"
+        "Microsoft-Windows-PowerShell/Operational",
+        "PowerShellCore/Operational"
       ],
       "event_ids": [
         4104
@@ -1160,7 +1163,8 @@
       ],
       "description": "The patterns are written with character classes so this rule file never contains the literal strings antivirus engines flag.",
       "channels": [
-        "Microsoft-Windows-PowerShell/Operational"
+        "Microsoft-Windows-PowerShell/Operational",
+        "PowerShellCore/Operational"
       ],
       "event_ids": [
         4104
@@ -1188,7 +1192,8 @@
         "T1003"
       ],
       "channels": [
-        "Microsoft-Windows-PowerShell/Operational"
+        "Microsoft-Windows-PowerShell/Operational",
+        "PowerShellCore/Operational"
       ],
       "event_ids": [
         4104
@@ -1218,7 +1223,8 @@
         "T1059.001"
       ],
       "channels": [
-        "Microsoft-Windows-PowerShell/Operational"
+        "Microsoft-Windows-PowerShell/Operational",
+        "PowerShellCore/Operational"
       ],
       "event_ids": [
         4104

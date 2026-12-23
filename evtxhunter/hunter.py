@@ -72,7 +72,9 @@ def time_order(ids: array, written: array) -> tuple[int, list[tuple[int, int, fl
     return count, worst
 
 
-PS_CHANNEL = "microsoft-windows-powershell/operational"
+# PowerShell 7 logs 4104 to its own channel with the same template (MessageNumber, MessageTotal, ScriptBlockText,
+# ScriptBlockId, Path), per its instrumentation manifest; not checked on a real PowerShell 7 log
+PS_CHANNELS = frozenset({"microsoft-windows-powershell/operational", "powershellcore/operational"})
 MAX_BLOCK_CHARS = 16 * 1024 * 1024        # one reassembled script; real split blocks are tens of KB per part
 MAX_LOG_CHARS = 64 * 1024 * 1024          # all sets open at once in one log: a crafted log can open thousands
 
@@ -91,7 +93,7 @@ class ScriptBlocks:
 
     def add(self, event, matched: set) -> object | None:
         """Record one part; return the joined Event when this part completes its set."""
-        if event.event_id != 4104 or event.channel.lower() != PS_CHANNEL:
+        if event.event_id != 4104 or event.channel.lower() not in PS_CHANNELS:
             return None
         try:
             num, total = int(event.get("MessageNumber")), int(event.get("MessageTotal"))
@@ -101,7 +103,7 @@ class ScriptBlocks:
             return None
         if not str(event.get("ScriptBlockId") or "").strip():   # without an id, parts of different scripts would mix
             return None
-        key = (event.computer, event.get("ScriptBlockId"))
+        key = (event.channel.lower(), event.computer, event.get("ScriptBlockId"))   # never join across channels
         if key in self.done:
             return None
         block = self.open.setdefault(key, {"total": total, "parts": {}, "matched": set(), "chars": 0, "dropped": False})
@@ -132,7 +134,7 @@ class ScriptBlocks:
         return joined
 
     def finish(self) -> list[dict]:
-        out = [{"script_block_id": k[1], "computer": k[0], "parts_read": sorted(b["parts"]), "parts_total": b["total"],
+        out = [{"script_block_id": k[2], "computer": k[1], "parts_read": sorted(b["parts"]), "parts_total": b["total"],
                 "record_ids": sorted(e.record_id for _, e in b["parts"].values()),
                 "too_large": b["dropped"]} for k, b in self.open.items()]
         self.open = {}

@@ -7,6 +7,10 @@
   (U+E0000-U+E007F) and other format characters are escaped too.
 
 ### Script block reassembly
+- PowerShell 7: 4104 events in `PowerShellCore/Operational` are reassembled and matched by the six built-in
+  4104 rules and Sigma `ps_script` rules, as in Windows PowerShell's channel (same template per PowerShell 7's
+  instrumentation manifest; tested on synthetic events only). Sets are keyed by channel too, so parts from the
+  two channels are never joined. Before, PowerShell 7 script blocks were not read at all.
 - At most 64 M characters of unjoined 4104 parts are kept per log; a set past that is matched part by part and
   reported with `too_large`, as a set over 16 M characters already was.
 - A part seen again after its set was joined (a recovered copy) no longer opens a set that is reported incomplete.
