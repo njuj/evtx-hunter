@@ -136,6 +136,8 @@ def render(findings, stats: list[LogStats], elapsed: float, color: bool, g: dict
                 problems.append(_plural(s.errors, "unreadable record"))
             if s.incomplete:
                 problems.append("not fully analysed (work limit)")
+            if s.truncated:
+                problems.append("truncated")
             if s.time_mismatches:
                 problems.append(_plural(len(s.time_mismatches), "event time") + " not matching the record time")
             state = paint(", ".join(problems), "31")
@@ -185,7 +187,8 @@ def _stats_dict(s: LogStats) -> dict:
             "last": s.last.isoformat() if s.last else None, "bad_checksums": s.bad_checksums,
             "missing_record_ranges": s.missing, "recovered_record_ids": s.recovered, "intact": s.intact,
             "error": s.error, "incomplete": s.incomplete, "backward_steps": s.backward_steps,
-            "largest_backward_steps": s.largest_backward_steps, "time_mismatches": s.time_mismatches[:100]}
+            "largest_backward_steps": s.largest_backward_steps, "time_mismatches": s.time_mismatches[:100],
+            "truncated": s.truncated}
 
 
 def main(argv: list[str] | None = None) -> int:

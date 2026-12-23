@@ -176,7 +176,9 @@ Rules for AMSI-bypass and credential-tool strings are written with character cla
 
 All times are UTC. Each record has two: the event's `System/TimeCreated/@SystemTime`, which evtx-hunter uses as
 the event time, and the write time in the record header. Windows writes the same value to both (no difference on
-74,141 real records from one Windows 11 machine's System, Application, PowerShell and WMI-Activity logs), so a
+74,141 real records from one Windows 11 machine, exported with `wevtutil epl` on 2026-12-22 and not kept: System
+38,387, Application 32,069, Microsoft-Windows-PowerShell/Operational 2,336, Microsoft-Windows-WMI-Activity/Operational
+1,349), so a
 record where they are more than 2 seconds apart is listed in `time_mismatches` and reported as the `medium` finding
 `time-mismatch`: an edited event time, or a log written by some other tool. `ForwardedEvents` is skipped, since
 collected events keep the source machine's time.
@@ -211,8 +213,9 @@ Windows registers its own scheduled tasks as `%windir%\system32\rundll32.exe` on
 
   A unit is one XML node, value or attribute, or 64 characters of text; "measured" means SigmaHQ's 474 regression logs, the demo and 50,000 generated records. A record over its limit is counted as unreadable. A chunk over its limit is cut: the log is shown as *not fully analysed*, listed in JSON `incomplete`, and gets the `medium` finding `analysis-incomplete`. The most expensive chunk built for the tests takes 0.6 s; a normal one takes 13 ms. An embedded XML value is expanded once per record, however often a template names it.
 * **A damaged record header** is counted as unreadable and the walk resumes at the next intact record, so it no longer hides the rest of its chunk. A chunk whose free-space offset is out of range is reported as a checksum problem, because its records checksum cannot be checked.
+* **A truncated file** is read up to where it ends and listed in JSON `truncated` (file header cut short, a chunk cut short, or fewer chunks than the header lists); the log is not `intact` and gets the `medium` finding `log-truncated`. A dirty flag (a log copied while Windows had it open) is shown but is not a problem by itself; the flags sit outside the header checksum, so setting it does not break that checksum. The tests cut, flip and randomly damage synthetic logs, including both chunk checksums.
 * **Terminal safety.** Event fields are written by whoever wrote the event. In the text report, control characters, bidi overrides and line breaks in them are escaped (`\x1b`, `\u202e`, `\x0a`), so a command line cannot retitle or clear the terminal, reverse a file name or add a fake finding line. JSON keeps the raw value (escaped by JSON itself). A CSV cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading `'`, so a spreadsheet does not run it as a formula.
-* **JSON** has `schema_version: 2`. The changes are additive: `incomplete` per log, `record_ids`, `record_offsets` and `time_source` per finding.
+* **JSON** has `schema_version: 2`. The changes are additive: `incomplete`, `truncated`, `backward_steps`, `largest_backward_steps` and `time_mismatches` per log, `record_ids`, `record_offsets` and `time_source` per finding.
 
 ## Layout
 

@@ -29,11 +29,12 @@ class LogStats:
     backward_steps: int = 0                                         # write time earlier than the record before
     largest_backward_steps: list[tuple[int, int, float]] = field(default_factory=list)  # (id before, id, seconds)
     time_mismatches: list[int] = field(default_factory=list)        # ids whose event time != record write time
+    truncated: list[str] = field(default_factory=list)              # the file ends before its structures do
 
     @property
     def intact(self) -> bool:
         return not (self.bad_checksums or self.missing or self.recovered or self.errors or self.error
-                    or self.incomplete or self.time_mismatches)
+                    or self.incomplete or self.time_mismatches or self.truncated)
 
 
 def missing_ranges(ids: list[int]) -> list[tuple[int, int]]:
@@ -121,7 +122,7 @@ def hunt(paths: list[Path], rules: list[Rule], settings: Settings | None = None,
             st.error = str(e)
         st.events, st.errors, st.chunks = info.records, info.errors, info.chunks
         st.dirty, st.bad_checksums, st.recovered = info.dirty, info.bad_checksums, sorted(info.recovered)
-        st.incomplete = info.incomplete
+        st.incomplete, st.truncated = info.incomplete, info.truncated
         st.missing = missing_ranges(ids)
         st.backward_steps, st.largest_backward_steps = time_order(written)
         findings += _integrity_findings(st, path.name, times)
@@ -176,6 +177,10 @@ def _integrity_findings(st: LogStats, source: str, times: dict[int, datetime]) -
         out.append(Finding(None, "medium", "Log integrity checksum mismatch", "checksum-mismatch", ("T1070",), "",
                            f"{', '.join(st.bad_checksums[:5])} (edited or corrupted after it was written)",
                            source))
+    if st.truncated:
+        out.append(Finding(None, "medium", "Log file is truncated: the events at its end are missing", "log-truncated",
+                           (), "", "; ".join(st.truncated[:3]) + " (an interrupted copy or a cut file; what was there "
+                           "was read)", source))
     if st.incomplete:
         n = len(st.incomplete)
         out.append(Finding(None, "medium", "Part of the log was not analysed (work limit reached)", "analysis-incomplete",

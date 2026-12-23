@@ -18,6 +18,12 @@
   when the suspicious one fires, so `service-installed-security` now skips 4697 events that
   `service-suspicious-security` reports.
 
+### Damaged files
+- A truncated log was read silently: a file ending inside a chunk only showed up as a records checksum mismatch
+  ("edited or corrupted"), and one ending inside a chunk header, or with fewer chunks than its header lists, showed
+  nothing. Each case is now named in JSON `truncated`, the log is not `intact`, and the `medium` finding
+  `log-truncated` says the events at its end are missing.
+
 ## 0.3.1
 
 ### Output

@@ -118,6 +118,85 @@ class Time(TempDir):
         self.assertEqual(stats[0].time_mismatches, [])
 
 
+class Damaged(TempDir):
+    """A damaged log gives what can be read plus a named problem, never a silent clean result."""
+
+    def big_log(self):
+        return self.write([Ev(i, T0 + timedelta(seconds=i), 4688, data={"CommandLine": f"cmd /c echo {i}",
+                                                                         "SubjectUserName": "u" * 60})
+                           for i in range(1, 500)])
+
+    def test_truncated_inside_a_chunk(self):
+        path = self.big_log()
+        raw = path.read_bytes()
+        self.assertGreaterEqual(len(raw), 0x1000 + 2 * 0x10000)
+        path.write_bytes(raw[:0x1000 + 0x10000 + 3000])
+        findings, stats = hunt([path], load_builtin())
+        st = stats[0]
+        self.assertGreater(st.events, 0)
+        chunks = struct.unpack_from("<H", raw, 0x2A)[0]
+        self.assertEqual(st.truncated, ["chunk 1 cut short: the file ends 3000 bytes into it",
+                                        f"the header lists {chunks} chunks, the file holds 2"])
+        self.assertFalse(st.intact)
+        self.assertIn("log-truncated", {f.rule_id for f in findings})
+
+    def test_truncated_at_a_chunk_boundary_and_inside_a_chunk_header(self):
+        raw = self.big_log().read_bytes()
+        chunks = struct.unpack_from("<H", raw, 0x2A)[0]
+        self.assertGreaterEqual(chunks, 2)
+        for cut, want in ((0x1000 + 0x10000, f"the header lists {chunks} chunks, the file holds 1"),
+                          (0x1000 + 0x10000 + 100, "chunk 1 cut short: the file ends 100 bytes into it"),
+                          (0x800, "file header cut short: 2048 of 4096 bytes")):
+            with self.subTest(cut=cut):
+                path = self.dir / "cut.evtx"
+                path.write_bytes(raw[:cut])
+                _, stats = hunt([path], load_builtin())
+                self.assertIn(want, stats[0].truncated)
+                self.assertFalse(stats[0].intact)
+
+    def test_bad_chunk_checksums(self):
+        path = self.big_log()
+        b = bytearray(path.read_bytes())
+        b[0x1000 + 0x10] ^= 0xFF                                  # chunk 0 header: first record number
+        b[0x11000 + 0x400] ^= 0xFF                                # chunk 1 records
+        path.write_bytes(bytes(b))
+        findings, stats = hunt([path], load_builtin())
+        self.assertEqual(stats[0].bad_checksums, ["chunk 0 header", "chunk 1 records"])
+        self.assertIn("checksum-mismatch", {f.rule_id for f in findings})
+        self.assertGreater(stats[0].events, 400)                  # the rest is still read
+
+    def test_dirty_file_header(self):
+        path = self.big_log()
+        b = bytearray(path.read_bytes())
+        struct.pack_into("<I", b, 0x78, 1)                        # flags are outside the header checksum
+        path.write_bytes(bytes(b))
+        _, stats = hunt([path], load_builtin())
+        st = stats[0]
+        self.assertTrue(st.dirty)
+        self.assertEqual((st.events, st.bad_checksums, st.truncated), (499, [], []))
+        self.assertTrue(st.intact)                                # a log copied while in use: normal, but shown
+        b[0x20] ^= 0xFF                                           # a byte the header checksum does cover
+        path.write_bytes(bytes(b))
+        _, stats = hunt([path], load_builtin())
+        self.assertEqual(stats[0].bad_checksums, ["file header"])
+        self.assertEqual(stats[0].events, 499)
+
+    def test_random_damage_never_crashes_or_hangs(self):
+        import random
+        import time
+        raw = self.big_log().read_bytes()
+        rng = random.Random(4242)
+        started = time.monotonic()
+        for i in range(60):
+            b = bytearray(raw[:rng.randrange(0x1000, len(raw))] if i % 3 == 0 else raw)
+            for _ in range(rng.randrange(1, 60)):
+                b[rng.randrange(0x1000, len(b))] = rng.randrange(256)
+            path = self.dir / "fuzz.evtx"
+            path.write_bytes(bytes(b))
+            hunt([path], load_builtin())
+        self.assertLess(time.monotonic() - started, 120)
+
+
 RULES = load_builtin()
 
 
