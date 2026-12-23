@@ -32,6 +32,38 @@ class CLITest(unittest.TestCase):
         code, out, _ = self.run_cli(self.dir, "--json", *extra)
         return code, json.loads(out)
 
+    def test_an_argument_argparse_quotes_back_is_escaped(self):
+        # argparse repeats an unknown option in its error, and a file name can start with "-"
+        bad = "--x\x1b]0;pwn\x07\u202e"
+        err = io.StringIO()
+        with redirect_stderr(err), self.assertRaises(SystemExit) as e:
+            cli.build_parser().parse_args(["x", bad])
+        self.assertEqual(e.exception.code, 2)
+        self.assertIn("unrecognized arguments: --x\\x1b]0;pwn\\x07\\u202e", err.getvalue())
+        for raw in "\x1b\x07\u202e":
+            self.assertNotIn(raw, err.getvalue())
+
+    def test_rule_errors_and_paths_on_stderr_are_escaped(self):
+        # e1-terminal review: rule errors, the Sigma summary line and a missing path printed their text raw
+        evil = "x\x1b]0;pwn\x07\u202e"
+        d = Path(tempfile.mkdtemp())
+        try:
+            bad_rule = d / "r.json"
+            bad_rule.write_text(json.dumps({"rules": [{"id": evil, "title": "t", "level": "nope"}]}), encoding="utf-8")
+            sig = d / "s\u202egnp.yml"                      # a file name may hold bidi marks, not control characters
+            sig.write_text("title: t\nlogsource:\n    product: windows\n    service: security\n"
+                           "detection:\n    sel:\n        EventID: 1\n    condition: sel\nlevel: low\n", encoding="utf-8")
+            for argv, shown in (((self.dir, "--rules", bad_rule), "\\x1b]0;pwn\\x07\\u202e"),
+                                ((self.dir, "--sigma", sig), "s\\u202egnp.yml"),
+                                ((d / f"no{evil}.evtx",), "nox\\x1b]0;pwn\\x07\\u202e")):
+                with self.subTest(shown):
+                    _, _, err = self.run_cli(*argv)
+                    self.assertNotIn("\x1b", err)
+                    self.assertNotIn("\u202e", err)
+                    self.assertIn(shown, err)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
     def test_exit_codes_as_the_readme_says(self):
         missing = self.dir / "nope.evtx"
         code, out, err = self.run_cli(self.dir / "Security.evtx", missing, "--json")

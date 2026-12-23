@@ -20,6 +20,10 @@
   1,090 values in 4 of 122 real logs exported on one Windows 11 machine differed from `wevtutil`.
 
 ### Terminal safety
+- A usage error printed the argument argparse quotes back raw: an unknown option such as a file name that starts with
+  `-` could carry terminal escapes or bidi marks to stderr. The error text is now escaped like the rest of the output.
+- Rule and Sigma file errors, the "Sigma <file>: N rules loaded" line and the "no such file or directory" line
+  printed their text raw on stderr (a rule id, a skip reason or a path can hold escapes); they are escaped now.
 - Unassigned code points (Unicode category Cn, for example U+0378) print escaped too: which code points are
   assigned depends on the Python's Unicode version, and a newer Unicode may make one a format character.
   Private-use characters stay as they are. `--json` already escaped them.

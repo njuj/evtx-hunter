@@ -49,8 +49,13 @@ def _cell(value):
     return "'" + value if isinstance(value, str) and value.startswith(_FORMULA) else value
 
 
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        super().error(_escape(message))     # argparse quotes the offending argument (a file name can start with -)
+
+
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(
+    ap = _Parser(
         prog="evtx-hunter",
         description="Hunt for attacker activity in Windows .evtx logs: a from-scratch parser, ATT&CK-mapped "
                     "rules, multi-event correlation and log-tampering checks. Zero dependencies.")
@@ -100,7 +105,7 @@ def collect(paths: list[Path], recursive: bool) -> list[Path]:
         elif p.is_file():
             files.append(p)
         else:
-            print(f"evtx-hunter: no such file or directory: {p}", file=sys.stderr)
+            print(_escape(f"evtx-hunter: no such file or directory: {p}"), file=sys.stderr)
     return sorted(files)            # the same logs give the same report whatever order they are named in
 
 
@@ -230,10 +235,10 @@ def _main(argv: list[str] | None = None) -> int:
             rules += loaded.rules
             skipped = sum(loaded.skipped.values())
             why = ", ".join(f"{k} {v}" for k, v in sorted(loaded.skipped.items(), key=lambda kv: -kv[1])[:4])
-            print(f"evtx-hunter: Sigma {p.name}: {len(loaded.rules):,} rules loaded from {loaded.files:,} files"
-                  + (f" ({skipped} skipped: {why})" if skipped else ""), file=sys.stderr)
-    except (RuleError, ValueError, OSError) as e:
-        print(f"evtx-hunter: {e}", file=sys.stderr)
+            print(_escape(f"evtx-hunter: Sigma {p.name}: {len(loaded.rules):,} rules loaded from {loaded.files:,} files"
+                          + (f" ({skipped} skipped: {why})" if skipped else "")), file=sys.stderr)
+    except (RuleError, ValueError, OSError) as e:      # the text can quote a rule file or a path: escaped
+        print(_escape(f"evtx-hunter: {e}"), file=sys.stderr)
         return 2
     files = collect(args.paths, args.recursive)
     if not files:
