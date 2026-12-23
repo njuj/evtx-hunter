@@ -257,6 +257,100 @@
       "description": "A task that runs a shell, script host or LOLBin, fetches a URL or runs from a user-writable folder. A task whose only such action is Windows' own form, rundll32.exe on a System32 DLL entry point, is reported as 'Scheduled task created' instead."
     },
     {
+      "id": "scheduled-task-updated",
+      "title": "Scheduled task updated",
+      "level": "low",
+      "mitre": [
+        "T1053.005"
+      ],
+      "channels": [
+        "Security"
+      ],
+      "event_ids": [
+        4702
+      ],
+      "where_not": [
+        [
+          "TaskContentNew|contains",
+          [
+            "powershell",
+            "cmd.exe /c",
+            "cmd /c",
+            "mshta",
+            "regsvr32",
+            "certutil",
+            "wscript",
+            "cscript",
+            "\\appdata\\",
+            "\\temp\\",
+            "http://",
+            "https://",
+            " -enc"
+          ]
+        ],
+        [
+          "TaskContentNew|re",
+          [
+            "rundll32(?!(?:\\.exe)?</command>\\s*<arguments>(?:/d\\s+)?(?:(?:%windir%|%systemroot%|c:\\\\windows)\\\\system32\\\\)?[a-z0-9_.-]+\\.dll,\\s*[a-z0-9_]+</arguments>)"
+          ]
+        ]
+      ],
+      "show": [
+        "TaskName",
+        "SubjectUserName"
+      ],
+      "description": "Event 4702. Windows and installers update their own tasks often, so this is low; changing an existing task's action is also how an attacker hides persistence in a task that already looks legitimate."
+    },
+    {
+      "id": "scheduled-task-updated-suspicious",
+      "title": "Scheduled task updated with a suspicious action",
+      "level": "high",
+      "mitre": [
+        "T1053.005"
+      ],
+      "channels": [
+        "Security"
+      ],
+      "event_ids": [
+        4702
+      ],
+      "where": [
+        [
+          "TaskContentNew|contains",
+          [
+            "powershell",
+            "cmd.exe /c",
+            "cmd /c",
+            "mshta",
+            "rundll32",
+            "regsvr32",
+            "certutil",
+            "wscript",
+            "cscript",
+            "\\appdata\\",
+            "\\temp\\",
+            "http://",
+            "https://",
+            " -enc"
+          ]
+        ]
+      ],
+      "where_not": [
+        [
+          "TaskContentNew|re",
+          [
+            "(?s)^(?:(?!powershell|cmd\\.exe /c|cmd /c|mshta|regsvr32|certutil|wscript|cscript|\\\\appdata\\\\|\\\\temp\\\\|https?://| -enc|rundll32(?!(?:\\.exe)?</command>\\s*<arguments>(?:/d\\s+)?(?:(?:%windir%|%systemroot%|c:\\\\windows)\\\\system32\\\\)?[a-z0-9_.-]+\\.dll,\\s*[a-z0-9_]+</arguments>)).)*$"
+          ]
+        ]
+      ],
+      "show": [
+        "TaskName",
+        "SubjectUserName",
+        "TaskContentNew"
+      ],
+      "description": "Event 4702 whose new task XML runs a shell, script host or LOLBin, fetches a URL or runs from a user-writable folder; the same words and the same System32 rundll32 exception as scheduled-task-suspicious."
+    },
+    {
       "id": "service-installed-security",
       "title": "Service installed (Security log)",
       "level": "medium",
@@ -269,12 +363,72 @@
       "event_ids": [
         4697
       ],
+      "where_not": [
+        [
+          "ServiceFileName|contains",
+          [
+            "cmd.exe",
+            "cmd /c",
+            "powershell",
+            "%comspec%",
+            "\\admin$",
+            "\\temp\\",
+            "\\appdata\\",
+            "\\users\\public\\",
+            "mshta",
+            "rundll32",
+            "regsvr32",
+            " -enc"
+          ]
+        ]
+      ],
       "show": [
         "ServiceName",
         "ServiceFileName",
         "ServiceAccount",
         "SubjectUserName"
       ]
+    },
+    {
+      "id": "service-suspicious-security",
+      "title": "Service installed with a suspicious command (Security log)",
+      "level": "high",
+      "mitre": [
+        "T1543.003",
+        "T1569.002"
+      ],
+      "channels": [
+        "Security"
+      ],
+      "event_ids": [
+        4697
+      ],
+      "where": [
+        [
+          "ServiceFileName|contains",
+          [
+            "cmd.exe",
+            "cmd /c",
+            "powershell",
+            "%comspec%",
+            "\\admin$",
+            "\\temp\\",
+            "\\appdata\\",
+            "\\users\\public\\",
+            "mshta",
+            "rundll32",
+            "regsvr32",
+            " -enc"
+          ]
+        ]
+      ],
+      "show": [
+        "ServiceName",
+        "ServiceFileName",
+        "ServiceAccount",
+        "SubjectUserName"
+      ],
+      "description": "Event 4697 with the words of service-suspicious-imagepath in ServiceFileName. The System log's 7045 is often cleared or rolled over while the Security log keeps 4697."
     },
     {
       "id": "service-installed",
@@ -1295,6 +1449,70 @@
         "GrantedAccess",
         "SourceUser"
       ]
+    },
+    {
+      "id": "wmi-consumer-command",
+      "title": "WMI permanent subscription runs a command or script",
+      "level": "high",
+      "mitre": [
+        "T1546.003"
+      ],
+      "channels": [
+        "Microsoft-Windows-WMI-Activity/Operational"
+      ],
+      "event_ids": [
+        5861
+      ],
+      "where": [
+        [
+          "*|contains",
+          [
+            "CommandLineEventConsumer",
+            "ActiveScriptEventConsumer",
+            "CommandLineTemplate",
+            "ScriptText"
+          ]
+        ]
+      ],
+      "show": [
+        "Namespace",
+        "ESS",
+        "CONSUMER",
+        "PossibleCause"
+      ],
+      "description": "Event 5861 records a filter-to-consumer binding. A CommandLineEventConsumer or ActiveScriptEventConsumer runs code whenever the filter fires, a fileless persistence method; the definition itself is in the WMI repository, not the log."
+    },
+    {
+      "id": "wmi-permanent-subscription",
+      "title": "WMI permanent event subscription registered",
+      "level": "low",
+      "mitre": [
+        "T1546.003"
+      ],
+      "channels": [
+        "Microsoft-Windows-WMI-Activity/Operational"
+      ],
+      "event_ids": [
+        5861
+      ],
+      "where_not": [
+        [
+          "*|contains",
+          [
+            "CommandLineEventConsumer",
+            "ActiveScriptEventConsumer",
+            "CommandLineTemplate",
+            "ScriptText"
+          ]
+        ]
+      ],
+      "show": [
+        "Namespace",
+        "ESS",
+        "CONSUMER",
+        "PossibleCause"
+      ],
+      "description": "Any 5861. Vendor agents register these too (log or SCM consumers), so on its own this is low."
     }
   ]
 }

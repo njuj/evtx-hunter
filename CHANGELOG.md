@@ -11,6 +11,12 @@
   74,141 real records). The log is no longer `intact`; ids in JSON `time_mismatches`.
 - Per log, `backward_steps` and `largest_backward_steps`: write times that go back in record-id order. Counted,
   not alerted on: a normal System log had 479.
+- Rules `scheduled-task-updated` (low) and `scheduled-task-updated-suspicious` (high) for 4702, read from
+  `TaskContentNew` with the same words and System32 rundll32 exception as the 4698 rules;
+  `service-suspicious-security` (high) for 4697, with the words of the 7045 rule; `wmi-consumer-command` (high)
+  and `wmi-permanent-subscription` (low) for WMI-Activity 5861. As with 4698 and 7045, the plain rule stays quiet
+  when the suspicious one fires, so `service-installed-security` now skips 4697 events that
+  `service-suspicious-security` reports.
 
 ## 0.3.1
 
