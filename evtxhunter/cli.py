@@ -7,6 +7,7 @@ import csv
 import json
 import os
 import re
+import unicodedata
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -23,12 +24,22 @@ UNICODE = {"sep": "·", "fix": "└", "arrow": "→"}
 ASCII = {"sep": "|", "fix": "`-", "arrow": "->"}
 # Event fields come from whoever wrote the event: escape sequences, bidi overrides and newlines in them
 # could retitle or clear the terminal, reverse a file name or forge a finding line, so they print as \x1b.
+# Decided by Unicode category (control, format, line and paragraph separator), so tag characters and any other
+# format character are caught too; the listed ones stay escaped whatever the category table says.
 _UNSAFE = re.compile("[\x00-\x1f\x7f-\x9f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]")
+_ESCAPED = {"Cc", "Cf", "Zl", "Zp"}
 _FORMULA = ("=", "+", "-", "@", "\t", "\r")                     # a CSV cell starting with these is a formula
 
 
+def _hex(ch: str) -> str:
+    n = ord(ch)
+    return f"\\x{n:02x}" if n < 0x100 else f"\\u{n:04x}" if n < 0x10000 else f"\\U{n:08x}"
+
+
 def _escape(text: str) -> str:
-    return _UNSAFE.sub(lambda m: f"\\x{ord(m[0]):02x}" if ord(m[0]) < 0x100 else f"\\u{ord(m[0]):04x}", text)
+    if text.isprintable():                       # no Cc, Cf, Zl or Zp in it: the common case, at C speed
+        return text
+    return "".join(_hex(c) if _UNSAFE.match(c) or unicodedata.category(c) in _ESCAPED else c for c in text)
 
 
 def _cell(value):

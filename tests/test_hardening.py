@@ -474,6 +474,13 @@ class Output(TempDir):
         self.assertFalse(any(line.lstrip().startswith("2026-01-01 12:00:00  X CRITICAL forged") for line in out.splitlines()))
         self.assertIn("admin\\x0a", out)
 
+    def test_every_format_character_is_escaped(self):
+        from evtxhunter.cli import _escape
+        crafted = "a\U000e0041\U000e0001b\U000110bd\U0001d173\u0600\u2028\u2029\x85\u2066c"
+        self.assertEqual(_escape(crafted),
+                         r"a\U000e0041\U000e0001b\U000110bd\U0001d173\u0600\u2028\u2029\x85\u2066c")
+        self.assertEqual(_escape("plain text, é ü 日本 · →"), "plain text, é ü 日本 · →")
+
     def test_csv_cells_cannot_be_formulas(self):
         self.cli("--csv", str(self.dir / "t.csv"))
         with open(self.dir / "t.csv", encoding="utf-8", newline="") as fh:

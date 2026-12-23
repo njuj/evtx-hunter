@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Terminal safety
+- The text report escapes by Unicode category (Cc, Cf, Zl, Zp) instead of a fixed list, so tag characters
+  (U+E0000-U+E007F) and other format characters are escaped too.
+
 ### Script block reassembly
 - At most 64 M characters of unjoined 4104 parts are kept per log; a set past that is matched part by part and
   reported with `too_large`, as a set over 16 M characters already was.
