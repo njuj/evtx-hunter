@@ -1513,6 +1513,135 @@
         "PossibleCause"
       ],
       "description": "Any 5861. Vendor agents register these too (log or SCM consumers), so on its own this is low."
+    },
+    {
+      "id": "sysmon-run-key-set",
+      "title": "Autostart Run key value set (Sysmon)",
+      "level": "medium",
+      "mitre": [
+        "T1547.001"
+      ],
+      "channels": [
+        "Microsoft-Windows-Sysmon/Operational"
+      ],
+      "event_ids": [
+        13
+      ],
+      "where": [
+        [
+          "TargetObject|contains",
+          [
+            "\\currentversion\\run\\",
+            "\\currentversion\\runonce\\",
+            "\\currentversion\\runonceex\\",
+            "\\policies\\explorer\\run\\"
+          ]
+        ]
+      ],
+      "show": [
+        "TargetObject",
+        "Details",
+        "Image",
+        "User"
+      ],
+      "description": "Sysmon 13 (registry value set) under a Run or RunOnce key: a program set to start at logon. Installers do this too, so it is medium; regtrace shows what is still there in the hive."
+    },
+    {
+      "id": "sysmon-hijack-key-set",
+      "title": "Debugger, Winlogon or SilentProcessExit hijack set (Sysmon)",
+      "level": "high",
+      "mitre": [
+        "T1546.012",
+        "T1547.004"
+      ],
+      "channels": [
+        "Microsoft-Windows-Sysmon/Operational"
+      ],
+      "event_ids": [
+        13
+      ],
+      "where": [
+        [
+          "TargetObject|re",
+          [
+            "\\\\(?:image file execution options\\\\[^\\\\]*\\\\debugger|winlogon\\\\(?:shell|userinit)|silentprocessexit\\\\[^\\\\]*\\\\monitorprocess)$"
+          ]
+        ]
+      ],
+      "show": [
+        "TargetObject",
+        "Details",
+        "Image",
+        "User"
+      ],
+      "description": "Sysmon 13 setting an IFEO Debugger, Winlogon Shell or Userinit, or a SilentProcessExit MonitorProcess: values that make Windows start another program in place of, or alongside, the one asked for."
+    },
+    {
+      "id": "sysmon-startup-folder-file",
+      "title": "File written to a Startup folder (Sysmon)",
+      "level": "medium",
+      "mitre": [
+        "T1547.001"
+      ],
+      "channels": [
+        "Microsoft-Windows-Sysmon/Operational"
+      ],
+      "event_ids": [
+        11
+      ],
+      "where": [
+        [
+          "TargetFilename|contains",
+          [
+            "\\start menu\\programs\\startup\\"
+          ]
+        ]
+      ],
+      "show": [
+        "TargetFilename",
+        "Image",
+        "User"
+      ],
+      "description": "Sysmon 11 (file created) in a user or all-users Startup folder: it runs at the next logon."
+    },
+    {
+      "id": "sysmon-lolbin-network",
+      "title": "Windows script or proxy program made a network connection (Sysmon)",
+      "level": "medium",
+      "mitre": [
+        "T1105",
+        "T1218"
+      ],
+      "channels": [
+        "Microsoft-Windows-Sysmon/Operational"
+      ],
+      "event_ids": [
+        3
+      ],
+      "where": [
+        [
+          "Image|endswith",
+          [
+            "\\mshta.exe",
+            "\\regsvr32.exe",
+            "\\rundll32.exe",
+            "\\certutil.exe",
+            "\\wscript.exe",
+            "\\cscript.exe",
+            "\\msbuild.exe",
+            "\\installutil.exe",
+            "\\bitsadmin.exe"
+          ]
+        ]
+      ],
+      "show": [
+        "Image",
+        "DestinationIp",
+        "DestinationHostname",
+        "DestinationPort",
+        "User"
+      ],
+      "description": "Sysmon 3 from a program attackers use to fetch or run code. PowerShell is left out: it connects for updates and modules all the time. The address is shown as logged, never resolved or contacted."
     }
   ]
 }

@@ -22,6 +22,10 @@
   when the suspicious one fires, so `service-installed-security` now skips 4697 events that
   `service-suspicious-security` reports.
 
+### Sysmon
+- Rules for Sysmon 13 (`sysmon-run-key-set` medium, `sysmon-hijack-key-set` high), 11 (`sysmon-startup-folder-file`
+  medium) and 3 (`sysmon-lolbin-network` medium). Sysmon 1 was already covered by the process-creation rules.
+
 ### Script blocks
 - PowerShell 4104 events split over several parts are joined by `ScriptBlockId` once all parts are read and
   matched again; sets with parts missing are listed in `incomplete_script_blocks` and reported as

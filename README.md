@@ -1,6 +1,6 @@
 # evtx-hunter
 
-**Hunt for attackers in Windows event logs.** A `.evtx` parser written from scratch and verified field-for-field against Windows' own decoder, 45 ATT&CK-mapped rules, 5 multi-event correlations, a **Sigma engine that runs SigmaHQ's Windows rules** (2,382 of 2,427 load, 444 of 446 regression logs exact), and log-tampering forensics that **recovers records an attacker hid from Windows**. Pure Python standard library: zero dependencies.
+**Hunt for attackers in Windows event logs.** A `.evtx` parser written from scratch and verified field-for-field against Windows' own decoder, 49 ATT&CK-mapped rules, 5 multi-event correlations, a **Sigma engine that runs SigmaHQ's Windows rules** (2,382 of 2,427 load, 444 of 446 regression logs exact), and log-tampering forensics that **recovers records an attacker hid from Windows**. Pure Python standard library: zero dependencies.
 
 [![ci](https://github.com/njuj/evtx-hunter/actions/workflows/ci.yml/badge.svg)](https://github.com/njuj/evtx-hunter/actions/workflows/ci.yml)
 ![python](https://img.shields.io/badge/python-3.10%2B-00ff9c?labelColor=0b0f17)
@@ -95,6 +95,7 @@ Building that writer turned up three more facts about the format that you only l
 | **Credential access** | LSASS dumps (comsvcs MiniDump, procdump), SAM/SECURITY hive saves, ntds.dit extraction, Sysmon 10 LSASS handle access, credential-tool commands in script blocks |
 | **Persistence / lateral movement** | suspicious services in the System log (7045) and the Security log (4697), PsExec, scheduled tasks created (4698) or updated (4702) with a suspicious action, WMI permanent subscriptions (5861; high when the consumer runs a command or script), RDP logons, pass-the-hash (logon type 9 via seclogo) |
 | **PowerShell script blocks** | a long script logged as several 4104 events (`MessageNumber` of `MessageTotal`, one `ScriptBlockId`) is matched part by part and, once every part is read, joined and matched again, so a command cut at a part boundary is found (the finding lists every part's record; a rule that already fired on a part is not repeated). Sets still missing parts at the end of a log are listed in JSON `incomplete_script_blocks` and reported as the `low` finding `scriptblock-incomplete` (rollover, deleted records or a `--since`/`--until` window). A set over 16 M characters is matched part by part only |
+| **Sysmon** | process creation (1) through the 4688 rules above, LSASS access (10), Run/RunOnce values set (13), IFEO Debugger, Winlogon Shell/Userinit or SilentProcessExit monitor set (13), files written to a Startup folder (11), network connections by mshta, regsvr32, rundll32, certutil, script hosts, msbuild, installutil or bitsadmin (3; addresses shown as logged, never looked up) |
 | **Defense evasion** | Defender real-time protection off, exclusions added, Defender service disabled, AMSI bypass strings, PowerShell 2.0 downgrade |
 | **Impact** | shadow copy / backup catalogue deletion, recovery disabled |
 | **Defender** | malware detected and the action taken |
