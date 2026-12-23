@@ -7,6 +7,8 @@
   (U+E0000-U+E007F) and other format characters are escaped too.
 
 ### Script block reassembly
+- Each `incomplete_script_blocks` entry names its `channel` (new field), so an open PowerShell 7 set and an
+  open Windows PowerShell set can be told apart.
 - PowerShell 7: 4104 events in `PowerShellCore/Operational` are reassembled and matched by the six built-in
   4104 rules and Sigma `ps_script` rules, as in Windows PowerShell's channel (same template per PowerShell 7's
   instrumentation manifest; tested on synthetic events only). Sets are keyed by channel too, so parts from the

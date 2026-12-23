@@ -106,7 +106,8 @@ class ScriptBlocks:
         key = (event.channel.lower(), event.computer, event.get("ScriptBlockId"))   # never join across channels
         if key in self.done:
             return None
-        block = self.open.setdefault(key, {"total": total, "parts": {}, "matched": set(), "chars": 0, "dropped": False})
+        block = self.open.setdefault(key, {"total": total, "parts": {}, "matched": set(), "chars": 0, "dropped": False,
+                                           "channel": event.channel})
         if block["dropped"] or block["total"] != total or num in block["parts"]:
             return None
         text = event.get("ScriptBlockText")
@@ -134,7 +135,8 @@ class ScriptBlocks:
         return joined
 
     def finish(self) -> list[dict]:
-        out = [{"script_block_id": k[2], "computer": k[1], "parts_read": sorted(b["parts"]), "parts_total": b["total"],
+        out = [{"script_block_id": k[2], "computer": k[1], "channel": b["channel"], "parts_read": sorted(b["parts"]),
+                "parts_total": b["total"],
                 "record_ids": sorted(e.record_id for _, e in b["parts"].values()),
                 "too_large": b["dropped"]} for k, b in self.open.items()]
         self.open = {}

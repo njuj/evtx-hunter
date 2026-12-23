@@ -218,7 +218,7 @@ class ScriptBlockParts(TempDir):
         findings, stats = hunt([path], load_builtin())
         self.assertEqual(stats[0].incomplete_script_blocks, [{
             "script_block_id": "{0f0f0f0f-1111-2222-3333-444444444444}", "computer": "WS01.corp.example",
-            "parts_read": [1, 3], "parts_total": 3, "record_ids": [1, 2], "too_large": False}])
+            "channel": PS_LOG, "parts_read": [1, 3], "parts_total": 3, "record_ids": [1, 2], "too_large": False}])
         f = next(f for f in findings if f.rule_id == "scriptblock-incomplete")
         self.assertEqual((f.level, f.record_ids), ("low", [1, 2]))
         self.assertTrue(stats[0].intact)                          # rollover is normal: a lead, not damage
@@ -296,8 +296,9 @@ class PowerShell7ScriptBlocks(TempDir):
                            part7(2, 2, 2, "String('http://203.0.113.50/s.ps1')", at=1)], name="Mixed.evtx")
         findings, stats = hunt([path], load_builtin())
         self.assertFalse([f for f in findings if f.rule_id == "ps-download-and-execute"])
-        self.assertEqual(sorted((b["parts_read"], b["record_ids"]) for b in stats[0].incomplete_script_blocks),
-                         [([1], [1]), ([2], [2])])
+        self.assertEqual(sorted((b["parts_read"], b["record_ids"], b["channel"])
+                                for b in stats[0].incomplete_script_blocks),
+                         [([1], [1], PS_LOG), ([2], [2], PS7_LOG)])
 
 
 class Sysmon(unittest.TestCase):
