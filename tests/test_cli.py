@@ -32,6 +32,77 @@ class CLITest(unittest.TestCase):
         code, out, _ = self.run_cli(self.dir, "--json", *extra)
         return code, json.loads(out)
 
+    def test_an_argument_argparse_quotes_back_is_escaped(self):
+        # argparse repeats an unknown option in its error, and a file name can start with "-"
+        bad = "--x\x1b]0;pwn\x07\u202e"
+        err = io.StringIO()
+        with redirect_stderr(err), self.assertRaises(SystemExit) as e:
+            cli.build_parser().parse_args(["x", bad])
+        self.assertEqual(e.exception.code, 2)
+        self.assertIn("unrecognized arguments: --x\\x1b]0;pwn\\x07\\u202e", err.getvalue())
+        for raw in "\x1b\x07\u202e":
+            self.assertNotIn(raw, err.getvalue())
+
+    def test_rule_errors_and_paths_on_stderr_are_escaped(self):
+        # e1-terminal review: rule errors, the Sigma summary line and a missing path printed their text raw
+        evil = "x\x1b]0;pwn\x07\u202e"
+        d = Path(tempfile.mkdtemp())
+        try:
+            bad_rule = d / "r.json"
+            bad_rule.write_text(json.dumps({"rules": [{"id": evil, "title": "t", "level": "nope"}]}), encoding="utf-8")
+            sig = d / "s\u202egnp.yml"                      # a file name may hold bidi marks, not control characters
+            sig.write_text("title: t\nlogsource:\n    product: windows\n    service: security\n"
+                           "detection:\n    sel:\n        EventID: 1\n    condition: sel\nlevel: low\n", encoding="utf-8")
+            for argv, shown in (((self.dir, "--rules", bad_rule), "\\x1b]0;pwn\\x07\\u202e"),
+                                ((self.dir, "--sigma", sig), "s\\u202egnp.yml"),
+                                ((d / f"no{evil}.evtx",), "nox\\x1b]0;pwn\\x07\\u202e")):
+                with self.subTest(shown):
+                    _, _, err = self.run_cli(*argv)
+                    self.assertNotIn("\x1b", err)
+                    self.assertNotIn("\u202e", err)
+                    self.assertIn(shown, err)
+        finally:
+            shutil.rmtree(d, ignore_errors=True)
+
+    def test_each_log_in_json_names_the_sha256_of_what_was_read(self):
+        # provenance: a log's report could not be tied to the exact file bytes it came from
+        import hashlib
+        _, doc = self.report()
+        for log in doc["logs"]:
+            self.assertEqual(log["sha256"], hashlib.sha256(Path(log["path"]).read_bytes()).hexdigest(), log["path"])
+        cut = self.dir / "cut.evtx"                     # cut inside a chunk: still read to its end, so still hashed
+        cut.write_bytes((self.dir / "Security.evtx").read_bytes()[:4096 + 30000])
+        not_evtx = self.dir / "text.evtx"
+        not_evtx.write_bytes(b"not an event log")
+        try:
+            _, out, _ = self.run_cli(cut, not_evtx, "--json")
+            logs = {Path(x["path"]).name: x for x in json.loads(out)["logs"]}
+            self.assertTrue(logs["cut.evtx"]["truncated"])
+            self.assertEqual(logs["cut.evtx"]["sha256"], hashlib.sha256(cut.read_bytes()).hexdigest())
+            self.assertIsNone(logs["text.evtx"]["sha256"])            # rejected, not read to its end
+        finally:
+            cut.unlink()
+            not_evtx.unlink()
+
+    def test_exit_codes_as_the_readme_says(self):
+        missing = self.dir / "nope.evtx"
+        code, out, err = self.run_cli(self.dir / "Security.evtx", missing, "--json")
+        self.assertEqual(code, 1)                                   # the findings of the log that was read
+        self.assertIn("nope.evtx", err)
+        json.loads(out)
+        empty = self.dir / "empty.evtx"
+        empty.write_bytes(b"")
+        try:
+            code, out, _ = self.run_cli(empty, "--json")
+            self.assertEqual(code, 2)                               # no log could be read
+            self.assertTrue(json.loads(out)["logs"][0]["error"])
+            code, out, _ = self.run_cli(self.dir / "Security.evtx", empty, "--json")
+            self.assertEqual(code, 1)                               # one log read: its findings decide, not 2
+        finally:
+            empty.unlink()
+        self.assertEqual(self.run_cli(missing)[0], 2)
+        self.assertEqual(self.run_cli(self.dir, "--rules", missing)[0], 2)
+
     def test_the_whole_intrusion_is_reconstructed(self):
         code, doc = self.report()
         self.assertEqual(code, 1)

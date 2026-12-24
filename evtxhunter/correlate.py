@@ -76,7 +76,7 @@ class Correlator:
             self._logons[(e.get("TargetUserName").lower(), e.computer)].append((e, src))
         return self._brute_force() + self._spraying() + self._kerberoasting() + self._new_admin()
 
-    # ── brute force (+ did it work?) ──
+    # brute force (+ did it work?)
     def _brute_force(self) -> list[Finding]:
         s = self.settings
         groups: dict[tuple, list] = defaultdict(list)
@@ -115,7 +115,7 @@ class Correlator:
                 return e, src
         return None
 
-    # ── one address, many accounts ──
+    # one address, many accounts
     def _spraying(self) -> list[Finding]:
         s = self.settings
         by_ip: dict[tuple, list] = defaultdict(list)
@@ -146,7 +146,7 @@ class Correlator:
                     count=j - i + 1, last_time=last.time, record_ids=_ids(items[i:j + 1])))
         return findings
 
-    # ── many RC4 service tickets for one requester ──
+    # many RC4 service tickets for one requester
     def _kerberoasting(self) -> list[Finding]:
         s = self.settings
         by_requester: dict[tuple, list] = defaultdict(list)
@@ -181,7 +181,7 @@ class Correlator:
                     count=j - i + 1, last_time=items[j][0].time, record_ids=_ids(items[i:j + 1])))
         return findings
 
-    # ── created, then promoted ──
+    # created, then promoted
     def _new_admin(self) -> list[Finding]:
         s = self.settings
         additions = self.events[4728] + self.events[4732] + self.events[4756]

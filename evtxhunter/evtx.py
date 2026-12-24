@@ -17,6 +17,7 @@ records each parsing a new template) costs about 0.6 s instead of hours; a norma
 
 from __future__ import annotations
 
+import hashlib
 import struct
 import zlib
 from dataclasses import dataclass, field
@@ -74,7 +75,7 @@ def filetime(value: int) -> datetime | None:
         return None
 
 
-# ── node shapes ───────────────────────────────────────────────────────────────
+# node shapes
 # Element: ["E", name, [(attr_name, [parts])], [children]]  ·  child text: str or Sub
 # Sub: ("S", index, optional)  ·  parts are str or Sub
 
@@ -92,12 +93,15 @@ class Event:
     pid: int | None = None
     data: dict[str, str] = field(default_factory=dict)
     recovered: bool = False          # hidden inside another record; Windows does not show it
+    offset: int | None = None        # file offset of the record (its "**" magic)
+    written: datetime | None = None  # the record header's own time: when the event log service wrote it
+    time_source: str | None = None   # "event_time" (System/TimeCreated) or "record_written" (header fallback)
 
     def get(self, key: str, default: str = "") -> str:
         return self.data.get(key, default)
 
 
-# ── value rendering (matches how Event Viewer / wevtutil print each type) ────
+# value rendering (matches how Event Viewer / wevtutil print each type)
 
 
 def _guid(b: bytes) -> str:
@@ -125,8 +129,27 @@ def _sid(b: bytes) -> str:
 
 
 def _systemtime(b: bytes) -> str:
+    """SYSTEMTIME to 100 ns (7 places) as Windows prints it. A date Windows cannot convert (month 13, a year past
+    9999) keeps its own fields here, where Windows shows the 1601 epoch or the year modulo 10000."""
     y, mo, _dow, d, h, mi, s, ms = struct.unpack_from("<8H", b)
-    return f"{y:04d}-{mo:02d}-{d:02d}T{h:02d}:{mi:02d}:{s:02d}.{ms:03d}Z"
+    return f"{y:04d}-{mo:02d}-{d:02d}T{h:02d}:{mi:02d}:{s:02d}.{ms * 10000:07d}Z"
+
+
+def _real(b: bytes, pos: int, wide: bool) -> str:
+    """REAL32 / REAL64 as wevtutil prints them (checked against wevtutil on real and written logs): C's %.7g /
+    %.15g with a three-digit exponent, and the C runtime's names for infinity and NaN."""
+    (bits,) = struct.unpack_from("<Q" if wide else "<I", b, pos)       # struct.error on a short value
+    sign, frac_bits = bits >> (63 if wide else 31), 52 if wide else 23
+    frac, exp = bits & ((1 << frac_bits) - 1), (bits >> frac_bits) & (0x7FF if wide else 0xFF)
+    if exp == (0x7FF if wide else 0xFF):
+        quiet = frac >> (frac_bits - 1)
+        # a REAL32 is widened to double first, which makes a signalling NaN quiet
+        name = ("INF" if not frac else "SNAN" if wide and not quiet else
+                "IND" if sign and frac == 1 << (frac_bits - 1) else "QNAN")
+        return f"{'-' if sign else ''}1.#{name}"
+    text = "%.*g" % (15 if wide else 7, struct.unpack_from("<d" if wide else "<f", b, pos)[0])
+    head, e, power = text.partition("e")
+    return f"{head}e{power[0]}{power[1:].zfill(3)}" if e else text
 
 
 def _iso(dt: datetime | None) -> str:
@@ -136,20 +159,22 @@ def _iso(dt: datetime | None) -> str:
 class _Chunk:
     """One 64 KiB chunk with its string and template caches. All offsets are chunk-relative."""
 
-    def __init__(self, buf: bytes):
+    def __init__(self, buf: bytes, base: int = 0):
         self.buf = buf
+        self.base = base                                         # file offset of the chunk
         self.names: dict[int, str] = {}
         self.templates: dict[int, list] = {}
         self.depth = 0
         self.budget = Budget()
         self.work = CHUNK_WORK                                   # left for the whole chunk
+        self.last_record = 0                                     # offset of the last record walked
 
     def _nest(self, delta: int) -> None:
         self.depth += delta
         if self.depth > MAX_DEPTH:
             raise ParseError(f"nesting deeper than {MAX_DEPTH}")
 
-    # ── primitives ──
+    # primitives
     def need(self, pos: int, n: int) -> None:
         if pos < 0 or pos + n > len(self.buf):
             raise ParseError(f"read past chunk end at 0x{pos:x}")
@@ -166,7 +191,7 @@ class _Chunk:
             self.names[off] = cached
         return cached, size
 
-    # ── binary XML ──
+    # binary XML
     def parse_fragment(self, pos: int, end: int) -> tuple[list, list, int]:
         """Parse a fragment (header + template instance or element). Returns (root nodes, values, end pos)."""
         self._nest(1)
@@ -216,6 +241,8 @@ class _Chunk:
                 break
             node, pos = self._content(pos, end)
             nodes.append(node)
+        if not nodes:                                            # every event template holds at least <Event>
+            raise ParseError(f"empty template at 0x{off:x}")
         return nodes
 
     def _values(self, pos: int, end: int) -> tuple[list, int]:
@@ -269,8 +296,8 @@ class _Chunk:
             0x08: lambda: str(_u32(b, pos)[0]),
             0x09: lambda: str(struct.unpack_from("<q", b, pos)[0]),
             0x0A: lambda: str(_u64(b, pos)[0]),
-            0x0B: lambda: repr(struct.unpack_from("<f", b, pos)[0]),
-            0x0C: lambda: repr(struct.unpack_from("<d", b, pos)[0]),
+            0x0B: lambda: _real(b, pos, False),
+            0x0C: lambda: _real(b, pos, True),
             0x0D: lambda: "true" if _u32(b, pos)[0] else "false",
             0x0E: lambda: b[pos:pos + size].hex().upper(),
             0x0F: lambda: _guid(b[pos:pos + 16]),
@@ -386,7 +413,7 @@ class _Chunk:
             children.append(child)
 
 
-# ── flattening a template + values into an Event ─────────────────────────────
+# flattening a template + values into an Event
 
 _SYSTEM_TEXT = {"EventID": "event_id", "Level": "level", "EventRecordID": "record_id", "Channel": "channel",
                 "Computer": "computer"}
@@ -516,21 +543,24 @@ def build_event(nodes, values, record_id: int, written: datetime | None, budget:
     sysf: dict[str, str] = {}
     data: dict[str, str] = {}
     _flatten(nodes, values, sysf, data, None, budget or Budget(), {})
+    created = _parse_time(sysf.get("time"))
     return Event(
         record_id=_to_int(sysf.get("record_id")) or record_id,
         event_id=_to_int(sysf.get("event_id")),
         provider=sysf.get("provider", ""),
         channel=sysf.get("channel", ""),
         computer=sysf.get("computer", ""),
-        time=_parse_time(sysf.get("time")) or written,
+        time=created or written,
         level=_to_int(sysf.get("level")),
         user_sid=sysf.get("user_sid") or None,
         pid=_to_int(sysf.get("pid")),
         data=data,
+        written=written,
+        time_source="event_time" if created else "record_written" if written else None,
     )
 
 
-# ── file iteration ────────────────────────────────────────────────────────────
+# file iteration
 
 
 @dataclass
@@ -543,6 +573,9 @@ class FileInfo:
     bad_checksums: list[str] = field(default_factory=list)
     recovered: list[int] = field(default_factory=list)  # ids of records found hidden inside other records
     incomplete: list[str] = field(default_factory=list)  # parts not read because a work limit was reached
+    truncated: list[str] = field(default_factory=list)   # where the file ends before its own structures do
+    next_record_id: int = 0                              # from the file header; 0 if absent
+    sha256: str | None = None                            # of the bytes read, once read to the end; else None
 
 
 def _check_chunk(buf: bytes, index: int, info: FileInfo) -> None:
@@ -558,30 +591,61 @@ def _check_chunk(buf: bytes, index: int, info: FileInfo) -> None:
         info.bad_checksums.append(f"chunk {index} free-space offset")
 
 
+def _check_walk(buf: bytes, index: int, info: FileInfo, before: tuple, last_record: int) -> None:
+    """The chunk header's record numbers and last-record offset against the records walked. Windows numbers a
+    chunk's records contiguously and refuses a chunk whose numbers do not count the records it walks; records
+    zeroed or cut out with the checksums recomputed leave the numbers behind."""
+    first, last = _u64(buf, 0x08)[0], _u64(buf, 0x10)[0]
+    walked = info.records + info.errors - before[0] - before[1]
+    hidden = len(info.recovered) - before[2]
+    if last - first + 1 not in (walked, walked + hidden):       # a tool that hides records may or may not renumber
+        info.bad_checksums.append(f"chunk {index} record count")
+    if walked and _u32(buf, 0x2C)[0] != last_record:
+        info.bad_checksums.append(f"chunk {index} last-record offset")
+
+
 def read_events(path: str, info: FileInfo | None = None):
     """Yield every Event in the file. Unreadable records are counted in info.errors, never fatal."""
     info = info if info is not None else FileInfo(path)
     with open(path, "rb") as f:
+        digest = hashlib.sha256()                        # every byte read; set only once read to the end of the file
         header = f.read(FILE_HEADER_SIZE)
+        digest.update(header)
         if len(header) < 0x80 or header[:8] != FILE_MAGIC:
             raise ParseError(f"{path}: not an EVTX file")
         if zlib.crc32(header[:0x78]) & 0xFFFFFFFF != _u32(header, 0x7C)[0]:
             info.bad_checksums.append("file header")
         info.dirty = bool(_u32(header, 0x78)[0] & 0x1)
+        if len(header) < FILE_HEADER_SIZE:
+            info.truncated.append(f"file header cut short: {len(header)} of {FILE_HEADER_SIZE} bytes")
+        listed = _u16(header, 0x2A)[0]                          # chunks in use, per the header
+        info.next_record_id = _u64(header, 0x18)[0]
         index = 0
         while True:
             buf = f.read(CHUNK_SIZE)
+            digest.update(buf)
+            if 0 < len(buf) < CHUNK_SIZE and buf.strip(b"\0"):
+                info.truncated.append(f"chunk {index} cut short: the file ends {len(buf)} bytes into it")
             if len(buf) < CHUNK_HEADER_SIZE:
+                if index < listed:
+                    info.truncated.append(f"the header lists {listed} chunks, the file holds {index}"
+                                          + (" and part of one more" if buf.strip(b"\0") else ""))
+                info.sha256 = digest.hexdigest()
                 break
             if buf[:8] != CHUNK_MAGIC:                           # unused, zero-filled chunk
+                if index < listed or buf.strip(b"\0"):          # ...unless the header lists it, or it holds data
+                    info.bad_checksums.append(f"chunk {index} signature")
                 index += 1
                 continue
             info.chunks += 1
             _check_chunk(buf, index, info)
-            chunk = _Chunk(buf)
+            chunk = _Chunk(buf, FILE_HEADER_SIZE + index * CHUNK_SIZE)
+            before = (info.records, info.errors, len(info.recovered))
             yield from _chunk_events(chunk, info)
             if chunk.work <= 0:
                 info.incomplete.append(f"chunk {index}: work limit reached, the rest of the chunk was not read")
+            else:
+                _check_walk(buf, index, info, before, chunk.last_record)
             index += 1
 
 
@@ -623,12 +687,14 @@ def _chunk_events(chunk: _Chunk, info: FileInfo):
             info.errors += 1                                     # damaged header: resume at the next intact record
             pos = next((k for k in range(pos + 8 - pos % 8, free - 0x1B, 8) if _record_at(buf, k, free)), free)
             continue
+        chunk.last_record = pos
         try:
             event, end = _parse_record(chunk, pos, size)
         except _RECORD_ERRORS:
             info.errors += 1
         else:
             info.records += 1
+            event.offset = chunk.base + pos
             yield event
             yield from _hidden_records(chunk, info, end, pos + size)
         pos += size
@@ -658,6 +724,7 @@ def _hidden_records(chunk: _Chunk, info: FileInfo, start: int, stop: int):
             k += 8
             continue
         event.recovered = True
+        event.offset = chunk.base + k
         info.recovered.append(event.record_id)
         yield event
         k += size

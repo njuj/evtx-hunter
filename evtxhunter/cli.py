@@ -7,7 +7,9 @@ import csv
 import json
 import os
 import re
+import unicodedata
 import sys
+import traceback
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -19,26 +21,41 @@ from .rules import LEVELS, RuleError, load_builtin, load_path, rank
 from . import sigma
 
 COLORS = {"critical": "1;31", "high": "31", "medium": "33", "low": "36", "info": "2"}
-UNICODE = {"critical": "✖", "high": "✖", "medium": "⚠", "low": "•", "info": "·", "sep": "·", "fix": "└",
-           "arrow": "→", "ok": "✔"}
-ASCII = {"critical": "X", "high": "x", "medium": "!", "low": "-", "info": ".", "sep": "|", "fix": "`-",
-         "arrow": "->", "ok": "+"}
+UNICODE = {"sep": "·", "fix": "└", "arrow": "→"}
+ASCII = {"sep": "|", "fix": "`-", "arrow": "->"}
 # Event fields come from whoever wrote the event: escape sequences, bidi overrides and newlines in them
 # could retitle or clear the terminal, reverse a file name or forge a finding line, so they print as \x1b.
+# Decided by Unicode category (control, format, line and paragraph separator, lone surrogate, unassigned), so tag
+# characters and any other format character are caught too, and a code point this Python's Unicode table does not
+# know yet (it may be a format character in a newer Unicode) is escaped, not passed raw; private-use characters (Co)
+# stay as they are. The listed ones stay escaped whatever the category table says.
 _UNSAFE = re.compile("[\x00-\x1f\x7f-\x9f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff]")
+_ESCAPED = {"Cc", "Cf", "Zl", "Zp", "Cs", "Cn"}
 _FORMULA = ("=", "+", "-", "@", "\t", "\r")                     # a CSV cell starting with these is a formula
 
 
+def _hex(ch: str) -> str:
+    n = ord(ch)
+    return f"\\x{n:02x}" if n < 0x100 else f"\\u{n:04x}" if n < 0x10000 else f"\\U{n:08x}"
+
+
 def _escape(text: str) -> str:
-    return _UNSAFE.sub(lambda m: f"\\x{ord(m[0]):02x}" if ord(m[0]) < 0x100 else f"\\u{ord(m[0]):04x}", text)
+    if text.isprintable():                       # no Cc, Cf, Zl, Zp, Cs or Cn in it: the common case, at C speed
+        return text
+    return "".join(_hex(c) if _UNSAFE.match(c) or unicodedata.category(c) in _ESCAPED else c for c in text)
 
 
 def _cell(value):
     return "'" + value if isinstance(value, str) and value.startswith(_FORMULA) else value
 
 
+class _Parser(argparse.ArgumentParser):
+    def error(self, message):
+        super().error(_escape(message))     # argparse quotes the offending argument (a file name can start with -)
+
+
 def build_parser() -> argparse.ArgumentParser:
-    ap = argparse.ArgumentParser(
+    ap = _Parser(
         prog="evtx-hunter",
         description="Hunt for attacker activity in Windows .evtx logs: a from-scratch parser, ATT&CK-mapped "
                     "rules, multi-event correlation and log-tampering checks. Zero dependencies.")
@@ -88,8 +105,8 @@ def collect(paths: list[Path], recursive: bool) -> list[Path]:
         elif p.is_file():
             files.append(p)
         else:
-            print(f"evtx-hunter: no such file or directory: {p}", file=sys.stderr)
-    return files
+            print(_escape(f"evtx-hunter: no such file or directory: {p}"), file=sys.stderr)
+    return sorted(files)            # the same logs give the same report whatever order they are named in
 
 
 def _glyphs(stream) -> dict:
@@ -125,7 +142,7 @@ def render(findings, stats: list[LogStats], elapsed: float, color: bool, g: dict
         if s.error:
             state = paint(f"unreadable: {_escape(s.error)}", "31")
         elif s.intact:
-            state = paint(f"{g['ok']} intact", "32")
+            state = paint("intact", "32")
         else:
             problems = []
             if s.recovered:
@@ -138,7 +155,11 @@ def render(findings, stats: list[LogStats], elapsed: float, color: bool, g: dict
                 problems.append(_plural(s.errors, "unreadable record"))
             if s.incomplete:
                 problems.append("not fully analysed (work limit)")
-            state = paint(f"{g['high']} {', '.join(problems)}", "31")
+            if s.truncated:
+                problems.append("truncated")
+            if s.time_mismatches:
+                problems.append(_plural(len(s.time_mismatches), "event time") + " not matching the record time")
+            state = paint(", ".join(problems), "31")
         dirty = paint("  (dirty: copied while in use)", "2") if s.dirty else ""
         lines.append(f"   {_escape(Path(s.path).name):<{width}}  {s.events:>8,} events  {state}{dirty}")
     lines.append("")
@@ -151,7 +172,7 @@ def render(findings, stats: list[LogStats], elapsed: float, color: bool, g: dict
     title_w = min(58, max(len(_escape(f.title)) for f in findings))
     for f in findings:
         color_code = COLORS[f.level]
-        badge = paint(f"{g[f.level]} {f.level.upper():<8}", color_code)
+        badge = paint(f"{f.level.upper():<8}", color_code)
         repeat = paint(f" ×{f.count}", "1") if f.count > 1 else ""
         mitre = paint(" ".join(f.mitre), "35")
         where = paint(_escape(f.computer or f.source), "2")
@@ -161,7 +182,7 @@ def render(findings, stats: list[LogStats], elapsed: float, color: bool, g: dict
         if f.count > 1 and f.last_time and f.time and f.last_time != f.time:
             detail += f"  (until {_when(f.last_time)})"
         if detail:
-            lines.append(f"  {' ' * 19}  {' ' * 10} " + paint(f"{g['fix']} {detail}", "2"))
+            lines.append(f"  {' ' * 19}  {' ' * 8} " + paint(f"{g['fix']} {detail}", "2"))
     lines.append("")
     counts = [paint(f"{sum(f.level == lv for f in findings)} {lv}", COLORS[lv]) for lv in reversed(LEVELS)
               if any(f.level == lv for f in findings)]
@@ -175,18 +196,32 @@ def _finding_dict(f) -> dict:
     return {"time": f.time.isoformat() if f.time else None, "level": f.level, "title": f.title,
             "rule_id": f.rule_id, "mitre": list(f.mitre), "computer": f.computer, "summary": f.summary,
             "source": f.source, "record_id": f.record_id, "event_id": f.event_id, "count": f.count,
-            "last_time": f.last_time.isoformat() if f.last_time else None, "record_ids": f.record_ids}
+            "last_time": f.last_time.isoformat() if f.last_time else None, "record_ids": f.record_ids,
+            "record_offsets": f.record_offsets, "record_files": f.record_files, "time_source": f.time_source}
 
 
 def _stats_dict(s: LogStats) -> dict:
-    return {"path": s.path, "events": s.events, "unreadable_records": s.errors, "chunks": s.chunks,
+    return {"path": s.path, "sha256": s.sha256, "events": s.events, "unreadable_records": s.errors, "chunks": s.chunks,
             "dirty": s.dirty, "first": s.first.isoformat() if s.first else None,
             "last": s.last.isoformat() if s.last else None, "bad_checksums": s.bad_checksums,
             "missing_record_ranges": s.missing, "recovered_record_ids": s.recovered, "intact": s.intact,
-            "error": s.error, "incomplete": s.incomplete}
+            "error": s.error, "incomplete": s.incomplete, "backward_steps": s.backward_steps,
+            "largest_backward_steps": s.largest_backward_steps, "time_mismatches": s.time_mismatches[:100],
+            "truncated": s.truncated, "incomplete_script_blocks": s.incomplete_script_blocks}
 
 
 def main(argv: list[str] | None = None) -> int:
+    try:
+        return _main(argv)
+    except Exception:  # noqa: BLE001 - a bug: Python's traceback, escaped (it can quote the input), and 2, the error code
+        if hasattr(sys.stderr, "reconfigure"):
+            sys.stderr.reconfigure(errors="backslashreplace")   # a cp1252 console must not fail here
+        for line in traceback.format_exc().rstrip("\n").split("\n"):   # not splitlines(): it also splits on \x1c, \x85, \u2028
+            print(_escape(line), file=sys.stderr)
+        return 2
+
+
+def _main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         since, until = parse_date(args.since), parse_date(args.until, end_of_day=True)
@@ -200,10 +235,10 @@ def main(argv: list[str] | None = None) -> int:
             rules += loaded.rules
             skipped = sum(loaded.skipped.values())
             why = ", ".join(f"{k} {v}" for k, v in sorted(loaded.skipped.items(), key=lambda kv: -kv[1])[:4])
-            print(f"evtx-hunter: Sigma {p.name}: {len(loaded.rules):,} rules loaded from {loaded.files:,} files"
-                  + (f" ({skipped} skipped: {why})" if skipped else ""), file=sys.stderr)
-    except (RuleError, ValueError, OSError) as e:
-        print(f"evtx-hunter: {e}", file=sys.stderr)
+            print(_escape(f"evtx-hunter: Sigma {p.name}: {len(loaded.rules):,} rules loaded from {loaded.files:,} files"
+                          + (f" ({skipped} skipped: {why})" if skipped else "")), file=sys.stderr)
+    except (RuleError, ValueError, OSError) as e:      # the text can quote a rule file or a path: escaped
+        print(_escape(f"evtx-hunter: {e}"), file=sys.stderr)
         return 2
     files = collect(args.paths, args.recursive)
     if not files:
@@ -224,6 +259,8 @@ def main(argv: list[str] | None = None) -> int:
                 row = _finding_dict(f)
                 row["mitre"] = " ".join(row["mitre"])
                 row["record_ids"] = " ".join(map(str, row["record_ids"]))
+                row["record_offsets"] = " ".join(map(str, row["record_offsets"]))
+                row["record_files"] = ";".join(row["record_files"])          # paths can hold spaces
                 writer.writerow({k: _cell(v) for k, v in row.items()})
     if args.json:
         print(json.dumps({"version": __version__, "schema_version": 2, "logs": [_stats_dict(s) for s in stats],

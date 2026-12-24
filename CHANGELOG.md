@@ -1,5 +1,116 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- JSON: each log has `sha256`, the SHA-256 of the bytes read, hashed while parsing (no second read); `null`
+  when the file was not read to its end (missing, refused, not an EVTX file). Additive: `schema_version` stays 2.
+
+### Errors
+- An unexpected error (a bug) now exits 2, the documented error code, with Python's traceback escaped like the
+  rest of the output. Before, it left main: exit 1, which means findings, and the traceback, which can quote
+  the input, raw on stderr.
+
+### Parser
+- A chunk whose header does not count the records walked, whose last-record offset is not the last record walked, or
+  that lacks its signature while the file header lists it (or it holds data) is now an integrity problem
+  (`bad_checksums`: `chunk N record count`, `chunk N last-record offset`, `chunk N signature`; the log is not
+  `intact`). Before, the newest records of a chunk zeroed with both checksums recomputed, or a damaged chunk
+  signature, read as an intact log. A record whose template is empty is unreadable; it read as an event with no
+  fields. None of the checks fires on 122 real exported logs (262,519 records) or SigmaHQ's 474 regression logs.
+- REAL32 and REAL64 values print as Windows prints them (`%.7g` / `%.15g`, three-digit exponent, `1.#INF`,
+  `1.#QNAN`, `-1.#IND`, `1.#SNAN`) and SYSTEMTIME values to 100 ns (`.9400000Z`), as FILETIME already was.
+  Before, `0` read as `0.0`, `0.0160000007599592` as `0.01600000075995922` and `...25.9400000Z` as `...25.940Z`:
+  1,090 values in 4 of 122 real logs exported on one Windows 11 machine differed from `wevtutil`.
+
+### Terminal safety
+- A usage error printed the argument argparse quotes back raw: an unknown option such as a file name that starts with
+  `-` could carry terminal escapes or bidi marks to stderr. The error text is now escaped like the rest of the output.
+- Rule and Sigma file errors, the "Sigma <file>: N rules loaded" line and the "no such file or directory" line
+  printed their text raw on stderr (a rule id, a skip reason or a path can hold escapes); they are escaped now.
+- Unassigned code points (Unicode category Cn, for example U+0378) print escaped too: which code points are
+  assigned depends on the Python's Unicode version, and a newer Unicode may make one a format character.
+  Private-use characters stay as they are. `--json` already escaped them.
+- A lone surrogate (Unicode category Cs) prints escaped (`\ud800`) like the other categories. The EVTX reader never
+  produces one; a value from elsewhere (a rule file, a path) printed raw became `?` and lost what it was.
+- The text report escapes by Unicode category (Cc, Cf, Zl, Zp) instead of a fixed list, so tag characters
+  (U+E0000-U+E007F) and other format characters are escaped too.
+
+### Script block reassembly
+- Each `incomplete_script_blocks` entry names its `channel` (new field), so an open PowerShell 7 set and an
+  open Windows PowerShell set can be told apart.
+- PowerShell 7: 4104 events in `PowerShellCore/Operational` are reassembled and matched by the six built-in
+  4104 rules and Sigma `ps_script` rules, as in Windows PowerShell's channel (same template per PowerShell 7's
+  instrumentation manifest; tested on synthetic events only). Sets are keyed by channel too, so parts from the
+  two channels are never joined. Before, PowerShell 7 script blocks were not read at all.
+- At most 64 M characters of unjoined 4104 parts are kept per log; a set past that is matched part by part and
+  reported with `too_large`, as a set over 16 M characters already was.
+- A part seen again after its set was joined (a recovered copy) no longer opens a set that is reported incomplete.
+- Parts without a `ScriptBlockId` are matched on their own and never joined.
+
+### Memory
+- Rule hits are folded as they are found, and per-record ids and times are kept as 8-byte integers: a 300 MB
+  log went from a 764 MB to a 531 MB peak working set. Output is byte-identical.
+
+### Output order
+- Logs are read in path order, so a finding folded across logs and the order of findings at the same time no
+  longer depend on the order the logs were named in.
+
+### Docs
+- README: "Time fields in regtrace and evtx-hunter", the same note in both tools, saying what every time field
+  in the JSON is (event, last-write, file-modified) so the two can share one timeline.
+
+### Output
+- Findings carry `record_offsets` (file offset of each evidence record, aligned with `record_ids`) and
+  `time_source` (`event_time`, `record_written` or `mixed`). JSON and CSV gain the two fields; nothing is renamed.
+
+### Detection
+- `ps-classic-encoded-host` no longer takes superlinear time on an event whose HostApplication word repeats
+  `powershell`: the part up to the first `powershell`/`pwsh` is matched once instead of being retried for every later
+  one in the same word. 3,200 repetitions took 3.36 s (0.3.0 said 1.3 s on a faster run), now 0.001 s. It matches the
+  same strings with the same spans as before (6,006 generated and known cases). Many `hostapplication=` starts on
+  one line still cost time in proportion to their number times the line length (about 2 s at 32,000 characters).
+- `time-mismatch` (medium): a record whose event time and header write time differ by more than 2 s (none on
+  74,141 real records). The log is no longer `intact`; ids in JSON `time_mismatches`.
+- Per log, `backward_steps` and `largest_backward_steps`: write times that go back in record-id order. Counted,
+  not alerted on: a normal System log had 479.
+- Rules `scheduled-task-updated` (low) and `scheduled-task-updated-suspicious` (high) for 4702, read from
+  `TaskContentNew` with the same words and System32 rundll32 exception as the 4698 rules;
+  `service-suspicious-security` (high) for 4697, with the words of the 7045 rule; `wmi-consumer-command` (high)
+  and `wmi-permanent-subscription` (low) for WMI-Activity 5861. As with 4698 and 7045, the plain rule stays quiet
+  when the suspicious one fires, so `service-installed-security` now skips 4697 events that
+  `service-suspicious-security` reports.
+
+### Sysmon
+- Rules for Sysmon 13 (`sysmon-run-key-set` medium, `sysmon-hijack-key-set` high), 11 (`sysmon-startup-folder-file`
+  medium) and 3 (`sysmon-lolbin-network` medium). Sysmon 1 was already covered by the process-creation rules.
+
+### Script blocks
+- PowerShell 4104 events split over several parts are joined by `ScriptBlockId` once all parts are read and
+  matched again; sets with parts missing are listed in `incomplete_script_blocks` and reported as
+  `scriptblock-incomplete` (low).
+
+### Review fixes
+- A finding folded across logs listed offsets without saying which log each was in; `record_files` now names it,
+  aligned with `record_offsets` (CSV joins it with `;`).
+- The ForwardedEvents exception to `time-mismatch` is decided per file (every record ForwardedEvents), not per
+  record, so editing one record's Channel no longer hides its edited time.
+- Records cut from the end with the header's chunk count lowered to match were not seen; the header's next record
+  id is now compared with the last record read.
+
+### Damaged files
+- A truncated log was read silently: a file ending inside a chunk only showed up as a records checksum mismatch
+  ("edited or corrupted"), and one ending inside a chunk header, or with fewer chunks than its header lists, showed
+  nothing. Each case is now named in JSON `truncated`, the log is not `intact`, and the `medium` finding
+  `log-truncated` says the events at its end are missing.
+
+## 0.3.1
+
+### Output
+- Text output: the status symbols (heavy X, check mark, warning sign, bullet) are gone; the severity word
+  carries the level, and a log is shown as `intact` or with its problems in plain words. JSON and CSV output are
+  unchanged.
+
 ## 0.3.0
 
 ### Security

@@ -36,7 +36,7 @@ T0 = datetime(2026, 1, 1, 12, tzinfo=timezone.utc)
 FRAG = 0x200 + 0x18                           # chunk offset of the first record's Binary XML
 
 
-# ── hand-written Binary XML ────────────────────────────────────────────────────
+# hand-written Binary XML
 
 def _name(text):
     return struct.pack("<IHH", 0, 0, len(text)) + text.encode("utf-16-le") + b"\0\0"
@@ -300,6 +300,43 @@ class RecordWalk(TempDir):
         self.assertEqual(st.bad_checksums, ["chunk 0 free-space offset"])
         self.assertIn("checksum-mismatch", rules)
 
+    def test_a_chunk_header_that_does_not_count_its_records_is_reported(self):
+        # before, each of these read as an intact log: no checksum, gap or unreadable record showed the edit
+        def wiped_newest(b):                                             # the newest records zeroed, checksums redone
+            b[self.records[3]:self.records[-1] + 0x400] = bytes(self.records[-1] + 0x400 - self.records[3])
+
+        def numbers_reversed(b):
+            struct.pack_into("<QQ", b, 0x1000 + 8, 10, 1)
+
+        def last_record_moved(b):
+            struct.pack_into("<I", b, 0x1000 + 0x2C, self.records[4] - 0x1000)
+        for edit, events, problems in ((wiped_newest, 3, ["chunk 0 record count", "chunk 0 last-record offset"]),
+                                       (numbers_reversed, 10, ["chunk 0 record count"]),
+                                       (last_record_moved, 10, ["chunk 0 last-record offset"])):
+            with self.subTest(edit.__name__):
+                rules, st = self.forge(edit)
+                self.assertEqual(st.events, events)
+                self.assertEqual(st.bad_checksums, problems)
+                self.assertFalse(st.intact)
+                self.assertIn("checksum-mismatch", rules)
+
+    def test_a_chunk_without_its_signature_is_reported(self):
+        # before, a listed chunk whose signature was damaged was skipped as unused: 0 events, "intact"
+        b = bytearray(self.raw)
+        b[0x1000:0x1008] = b"ElfChnX\0"
+        path = self.dir / "sig.evtx"
+        path.write_bytes(bytes(b))
+        _, stats = hunt([path], load_builtin())
+        self.assertEqual((stats[0].events, stats[0].bad_checksums), (0, ["chunk 0 signature"]))
+        self.assertFalse(stats[0].intact)
+
+    def test_a_record_whose_template_is_empty_is_unreadable(self):
+        # before, a template offset pointing at the chunk header gave an "event" with no fields, counted as read
+        def template_at_chunk_start(b):
+            struct.pack_into("<I", b, self.records[1] + 0x18 + 4 + 6, 0)
+        _, st = self.forge(template_at_chunk_start)
+        self.assertEqual((st.events, st.errors), (9, 1))
+
     def test_zero_fill_after_the_last_record_is_not_an_error(self):
         def stale_free(b):                                               # a log copied while in use
             free = struct.unpack_from("<I", b, 0x1000 + 0x30)[0]
@@ -391,6 +428,38 @@ class BuiltinRules(unittest.TestCase):
         for rid, eid, channel, data in positive:
             self.assertTrue(rules[rid].matches(Event(1, eid, "", channel, "", T0, data=data)), data)
 
+    def test_encoded_host_pattern_matches_as_before(self):
+        # the rewrite only makes the first part atomic (no retry of a later "powershell" in the same token): on a
+        # seeded corpus it must match the same strings, with the same spans, as the phase-4 pattern
+        old = re.compile(r"""hostapplication=\S*?(powershell|pwsh).*?\s[-/](e|ec|enc|enco|encod|encode|encoded|"""
+                         r"""encodedc|encodedcommand)\s+['\"]?[a-z0-9+/]{16}""")
+        new = {r.id: r for r in load_builtin()}["ps-classic-encoded-host"].where[0].values[0]
+        parts = ["hostapplication=", "HostApplication=", "powershell", "pwsh", "PowerShell.exe", "pwsh.exe", " ", "\t",
+                 "\n", "  ", "-", "/", "e", "ec", "enc", "encodedcommand", "-e", "/enc", "-EncodedCommand", "'", '"',
+                 "SQBFAFgAIAAoAE4A", "aaaaaaaaaaaaaaaa", "x", "C:\\Windows\\", "-nop", "=", "+/"]
+        rng = random.Random(20261223)
+        texts = ["".join(rng.choice(parts) for _ in range(rng.randint(1, 30))).lower() for _ in range(3000)]
+        for _ in range(3000):          # near-matches: a command line with one or two parts dropped, doubled or swapped
+            line = ["hostapplication=", rng.choice(["c:\\x\\", "", "pwsh"]), rng.choice(["powershell", "pwsh", "power"]),
+                    rng.choice([".exe", "", "powershell"]), rng.choice([" ", "\t", "", "\n"]), rng.choice(["-nop ", ""]),
+                    rng.choice(["-", "/", ""]), rng.choice(["e", "enc", "encodedcommand", "en", "encodedcommandx"]),
+                    rng.choice([" ", "  ", "", "\t"]), rng.choice(["'", '"', ""]),
+                    rng.choice(["sqbfafgaiaaoae4a", "aaaaaaaaaaaaaaa", "+/+/+/+/+/+/+/+/x", "a" * 40])]
+            for _ in range(rng.randint(0, 2)):
+                i, j = rng.randrange(len(line)), rng.randrange(len(line))
+                line[i], line[j] = rng.choice([(line[j], line[i]), (line[i] * 2, line[j]), ("", line[j])])
+            texts.append("".join(line))
+        texts += ["hostapplication=powershell" + "x" * 16000 + " " * 16000, "hostapplication=" + "powershell" * 3200,
+                  "hostapplication=c:\\windows\\system32\\windowspowershell\\v1.0\\powershell.exe -nop -enc "
+                  "sqbfafgaiaaoae4azqb3ac0atwbiagoazqbjahqa", "procdump " * 3600,
+                  "procdump64.exe -accepteula -ma lsass.exe out.dmp", "x procdumpx then procdump -ma lsass.exe"]
+        spans = [(m is not None, m and m.span()) for m in map(old.search, texts)]
+        differ = [(t[:80], a, b) for t, a, b in zip(texts, spans, (new.search(t) for t in texts))
+                  if a != (b is not None, b and b.span())]
+        self.assertEqual(differ[:3], [])
+        self.assertEqual(len(texts), 6006)
+        self.assertGreater(sum(found for found, _ in spans), 100)     # the corpus holds matches, not only misses
+
     def test_windows_own_rundll32_tasks_are_not_high(self):
         tasks = [r for r in load_builtin() if r.id.startswith("scheduled-task")]
 
@@ -473,6 +542,42 @@ class Output(TempDir):
         self.assertIn("\\u202etxt.exe", out)
         self.assertFalse(any(line.lstrip().startswith("2026-01-01 12:00:00  X CRITICAL forged") for line in out.splitlines()))
         self.assertIn("admin\\x0a", out)
+
+    def test_every_format_character_is_escaped(self):
+        from evtxhunter.cli import _escape
+        crafted = "a\U000e0041\U000e0001b\U000110bd\U0001d173\u0600\u2028\u2029\x85\u2066c"
+        self.assertEqual(_escape(crafted),
+                         r"a\U000e0041\U000e0001b\U000110bd\U0001d173\u0600\u2028\u2029\x85\u2066c")
+        self.assertEqual(_escape("plain text, é ü 日本 · →"), "plain text, é ü 日本 · →")
+
+    def test_an_unexpected_error_exits_2_with_an_escaped_traceback(self):
+        # before, a bug raised out of main: exit 1 (which means findings) and a raw traceback
+        import contextlib
+        import io
+        from unittest import mock
+        from evtxhunter import cli
+        err = io.StringIO()
+        with mock.patch.object(cli, "hunt", side_effect=RuntimeError("bug \x1b]0;owned\x07 \u202e")), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(err):
+            code = cli.main([str(self.dir / "Security.evtx"), "--no-color"])
+        err = err.getvalue()
+        self.assertEqual(code, 2)                         # the error code, not 1 (findings)
+        self.assertIn("RuntimeError: bug \\x1b]0;owned\\x07 \\u202e", err)
+        self.assertNotIn("\x1b", err)
+
+    def test_unassigned_code_points_are_escaped(self):
+        # U+0378 and U+2065 are unassigned in every Unicode version so far: a newer one may make them format
+        # characters, so they are escaped; U+E000 is private use (Co) and stays as it is
+        from evtxhunter.cli import _escape
+        self.assertEqual(_escape("a\u0378b\u2065c\ue000d"), "a\\u0378b\\u2065c\ue000d")
+
+    def test_lone_surrogates_are_escaped(self):
+        # Cs, as memcore, ghost-hunter and the other tools escape it (phase-4 I7). The EVTX reader decodes UTF-16 with
+        # replacement, so no lone surrogate comes from a log today; a value from elsewhere (a Sigma rule, a path)
+        # printed raw would become "?" on stdout (errors="replace") and lose what it was
+        from evtxhunter.cli import _escape
+        self.assertEqual(_escape("a\ud800b\udfffc"), "a\\ud800b\\udfffc")
+        self.assertEqual(_escape("\U0001f600"), "\U0001f600")              # a real pair is one printable character
 
     def test_csv_cells_cannot_be_formulas(self):
         self.cli("--csv", str(self.dir / "t.csv"))
