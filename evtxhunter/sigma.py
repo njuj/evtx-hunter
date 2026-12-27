@@ -328,7 +328,7 @@ def _compile_values(mods: list[str], values: list) -> Callable[[str | None, Call
                 return False
             return any(ip in n for n in nets)
         return in_net
-    pats, nulls = [], False
+    pats, nulls, empties = [], False, []
     for v in values:
         if v is None:
             nulls = True
@@ -336,6 +336,7 @@ def _compile_values(mods: list[str], values: list) -> Callable[[str | None, Call
         if isinstance(v, bool):
             v = "true" if v else "false"
         text = str(v)
+        empties.append(text == "")
         if "re" in mods:
             flags = (0 if "cased" in mods else 0) | (re.I if "i" in mods else 0) | (re.M if "m" in mods else 0) | (re.S if "s" in mods else 0)
             try:
@@ -373,13 +374,26 @@ def _compile_values(mods: list[str], values: list) -> Callable[[str | None, Call
         pats.append(re.compile(rx, flags))
 
     def match(v, get):
-        if v is None or v == "":
-            return nulls or (not pats and v == "")
+        if v is None:
+            return nulls
+        if v == "":                                             # only null and '' name an empty value; `*` does not
+            return nulls or not pats or (all if need_all else any)(empties)
         if not pats:
             return False
         hits = (p.search(v) is not None for p in pats)
         return all(hits) if need_all else any(hits)
     return match
+
+
+def _keywords(mods: list[str], values: list) -> Callable[[Callable, Event], bool]:
+    """Values looked for in every field of the event. With `all` each must be there, in whichever field."""
+    need_all = "all" in mods
+    mods = [m for m in mods if m != "all"]
+    if not {"contains", "startswith", "endswith"} & set(mods):
+        mods.append("contains")
+    each = [_compile_values(mods, [v]) for v in values]
+    check = all if need_all else any
+    return lambda get, e: check(any(kw(v, get) for v in e.data.values()) for kw in each)
 
 
 # detection and condition
@@ -392,8 +406,7 @@ def _search(spec, where: str) -> Callable[[Callable, Event], bool]:
             fieldname, *mods = str(key).split("|")
             values = values if isinstance(values, list) else [values]
             if not fieldname:                                   # "|contains": keywords with modifiers
-                kw = _compile_values(mods or ["contains"], values)
-                checks.append(lambda get, e, kw=kw: any(kw(v, get) for v in e.data.values()))
+                checks.append(_keywords([m.lower() for m in mods], values))
                 continue
             fn = _compile_values(mods, values)
             checks.append(lambda get, e, f=fieldname, fn=fn: fn(get(f), get))
@@ -402,9 +415,7 @@ def _search(spec, where: str) -> Callable[[Callable, Event], bool]:
         subs = [_search(x, where) for x in spec]
         return lambda get, e: any(s(get, e) for s in subs)
     if isinstance(spec, (list, str, int)):
-        values = spec if isinstance(spec, list) else [spec]
-        kw = _compile_values(["contains"], values)
-        return lambda get, e: any(kw(v, get) for v in e.data.values())
+        return _keywords([], spec if isinstance(spec, list) else [spec])
     raise SigmaError(f"search '{where}' has an unreadable shape")
 
 

@@ -173,6 +173,25 @@ detection:
         self.assertTrue(r.matches(ev(1, {"CommandLine": "run MIMIKATZ now"})))
         self.assertFalse(r.matches(ev(1, {"CommandLine": "notepad"})))
 
+    def test_keywords_with_all(self):
+        # every keyword must be somewhere in the event, not every keyword in one field, and none has to be a whole field
+        r = self.modifier_rule("    sel:\n        '|all':\n            - 'mimikatz'\n            - 'sekurlsa'")
+        self.assertTrue(r.matches(ev(1, {"CommandLine": "MIMIKATZ sekurlsa::logonpasswords"})))
+        self.assertTrue(r.matches(ev(1, {"Image": "C:\\mimikatz.exe", "CommandLine": "x sekurlsa::logonpasswords"})))
+        self.assertFalse(r.matches(ev(1, {"CommandLine": "mimikatz"})))
+        r = self.modifier_rule("    sel:\n        '|re': 'seku.lsa'")
+        self.assertTrue(r.matches(ev(1, {"CommandLine": "x sekurlsa::logonpasswords"})))
+
+    def test_empty_value(self):
+        r = self.modifier_rule("    sel:\n        CommandLine: ''")
+        self.assertTrue(r.matches(ev(1, {"CommandLine": ""})))
+        self.assertFalse(r.matches(ev(1, {"CommandLine": "x"})))
+        self.assertFalse(r.matches(ev(1, {"Image": "a.exe"})))                # a missing field is null, not empty
+        r = self.modifier_rule("    sel:\n        CommandLine:\n            - ''\n            - '-'")
+        self.assertEqual([r.matches(ev(1, {"CommandLine": v})) for v in ("", "-", "x")], [True, True, False])
+        r = self.modifier_rule("    sel:\n        CommandLine: 'x'")
+        self.assertFalse(r.matches(ev(1, {"CommandLine": ""})))
+
     def test_field_names_with_spaces(self):
         # Defender writes "New Value"; Sigma rules say NewValue
         r = rule("title: d\nlogsource:\n    product: windows\n    service: windefend\ndetection:\n    sel:\n"

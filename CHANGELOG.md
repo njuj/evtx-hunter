@@ -81,6 +81,12 @@
   when the suspicious one fires, so `service-installed-security` now skips 4697 events that
   `service-suspicious-security` reports.
 
+### Sigma
+- `''` matches a field that is present and empty. Before, it matched nothing, so a selection on an empty field never
+  fired and a filter on one never applied. A missing field is still only `null`.
+- Keywords with `|all` match when each keyword is somewhere in the event, in any field. Before, every keyword had to
+  equal the same whole field, so a rule with two different keywords could not match.
+
 ### Sysmon
 - Rules for Sysmon 13 (`sysmon-run-key-set` medium, `sysmon-hijack-key-set` high), 11 (`sysmon-startup-folder-file`
   medium) and 3 (`sysmon-lolbin-network` medium). Sysmon 1 was already covered by the process-creation rules.
